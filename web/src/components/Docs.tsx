@@ -22,7 +22,6 @@ const tool = "grid h-7 w-7 flex-none place-items-center rounded-md text-muted tr
 const HOME_SVG = <svg width={14} height={14} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M3.5 11 12 4l8.5 7M5.5 9.5V20h13V9.5" /></svg>;
 /** React passes an unknown attribute through as it is; the DOM types lack this one. */
 const CREDENTIALLESS = { credentialless: "" } as Record<string, string>;
-const DOCS_ORIGIN = new URL(DOCS_URL).origin;
 
 export function Docs({ id }: { id: string }) {
 	const { nav } = useSyncExternalStore(docsNav$.subscribe, docsNav$.get);
@@ -35,7 +34,7 @@ export function Docs({ id }: { id: string }) {
 	// The theme the iframe loads with, taken again only with Home: a new src
 	// navigates the site, so a theme change is posted to it instead (docs.ts).
 	const srcTheme = useMemo(() => theme, [nav]);
-	const retheme = () => frame.current?.contentWindow?.postMessage({ type: "undocs:embed-theme", theme: DOCS_THEME[theme] }, DOCS_ORIGIN);
+	const retheme = () => frame.current?.contentWindow?.postMessage({ type: "undocs:embed-theme", theme: DOCS_THEME[theme] }, new URL(DOCS_URL).origin);
 
 	useEffect(() => {
 		const r = root.current, at = document.activeElement;
