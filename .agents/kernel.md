@@ -46,7 +46,8 @@ kernel/build.sh patches  # kernel/tools/export-patches.sh: the patches and serie
   `folio_ref_add()` skip, `drop_caches()` for callers in the kernel), 9p
   `metatimeout`, the kthread park points, the random vmfork reseed, the
   sched, kthread, workqueue and csd hooks for tasks that stay on their
-  CPU, the `cond_resched()` poll, the switches for NET_DEVMEM,
+  CPU, the `cond_resched()` poll, the switch for NET_DEVMEM, the
+  configurable default conntrack hash size, the switches for
   DRM_PANEL_BRIDGE, DRM_DDC and DRM_HDMI_INFOFRAMES, the virtio-gpu
   damage-clip backports and capset wait); the arch (everything in
   `arch/wasm` but its configs, with hvc_wasm: UP and SMP, the arm64 user

@@ -14,8 +14,13 @@ why each group is there: no modules, the hvc console, the host devices
 (kwblk, kwnet, kwfb, kwinput, kwsnd, kwvsock, kwshm, kwvirtio with
 virtio-gpu), what systemd and container tools probe for (cgroup2,
 namespaces, seccomp filters, fanotify, autofs), the file systems of the
-root (ext4, erofs with zstd, overlayfs, 9p over a file descriptor, FUSE)
-and what DRM would bring along for hardware displays, which stays off.
+root (ext4, erofs with zstd, overlayfs, 9p over a file descriptor, FUSE),
+Docker's IPv4 bridge (BRIDGE, and nf_tables with the xtables
+compatibility layer for iptables-nft's filter, conntrack and NAT rules;
+the netdev hooks, SCTP tracking and IGMP snooping that come with them by
+default stay off, and the conntrack hash table has a fixed 1024 buckets
+instead of a size from RAM), and what DRM would bring along for hardware
+displays, which stays off.
 
 FRAME_WARN=3072: snmp_seq_show() (net/ipv4/proc.c) has a 2304-byte
 frame. On wasm, clang passes variadic arguments in a buffer on the
@@ -25,9 +30,9 @@ calls.
 
 Signed-off-by: Pooya Parsa <pooya@pi0.io>
 ---
- arch/wasm/configs/kw_defconfig  | 187 ++++++++++++++++++++++++++++++++
+ arch/wasm/configs/kw_defconfig  | 209 ++++++++++++++++++++++++++++++++
  arch/wasm/configs/kw_smp.config |   4 +
- 2 files changed, 191 insertions(+)
+ 2 files changed, 213 insertions(+)
  create mode 100644 arch/wasm/configs/kw_defconfig
  create mode 100644 arch/wasm/configs/kw_smp.config
 
@@ -35,7 +40,7 @@ diff --git a/arch/wasm/configs/kw_defconfig b/arch/wasm/configs/kw_defconfig
 new file mode 100644
 --- /dev/null
 +++ b/arch/wasm/configs/kw_defconfig
-@@ -0,0 +1,187 @@
+@@ -0,0 +1,209 @@
 +# unkernel: wasm64 kernel, emulated arm64 user mode (kwemu)
 +# CONFIG_LOCALVERSION_AUTO is not set
 +CONFIG_DEFAULT_HOSTNAME="unkernel"
@@ -90,6 +95,28 @@ new file mode 100644
 +CONFIG_UNIX=y
 +CONFIG_INET=y
 +CONFIG_IP_MULTICAST=y
++# IPv4 Docker bridge and Debian's iptables-nft rules
++CONFIG_BRIDGE=y
++CONFIG_NETFILTER=y
++CONFIG_NF_CONNTRACK=y
++CONFIG_NF_CT_NETLINK=y
++CONFIG_NF_TABLES=y
++CONFIG_NF_TABLES_IPV4=y
++CONFIG_NFT_NAT=y
++CONFIG_NETFILTER_XTABLES=y
++CONFIG_NFT_COMPAT=y
++CONFIG_NETFILTER_XT_NAT=y
++CONFIG_NETFILTER_XT_TARGET_MASQUERADE=y
++CONFIG_NETFILTER_XT_MATCH_ADDRTYPE=y
++CONFIG_NETFILTER_XT_MATCH_CONNTRACK=y
++# defaults Docker does not use: netdev hooks, SCTP tracking, IGMP snooping
++# CONFIG_NETFILTER_INGRESS is not set
++# CONFIG_NETFILTER_EGRESS is not set
++# CONFIG_NF_CT_PROTO_SCTP is not set
++# CONFIG_BRIDGE_IGMP_SNOOPING is not set
++# conntrack and NAT hash tables of 8 KiB each instead of 1/16384 of RAM
++# per table (512 KiB each above 1 GiB); nf_conntrack_max 8192
++CONFIG_NF_CONNTRACK_HASHSIZE=1024
 +# policy routing (ip rule, more than one table): tailscale's table 52,
 +# source-based routes
 +CONFIG_IP_ADVANCED_ROUTER=y
