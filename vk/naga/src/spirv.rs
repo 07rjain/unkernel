@@ -10,7 +10,7 @@
 // of combined samplers (naga then rejects).
 // Output interface blocks also get per-member Locations here.
 
-use std::collections::HashMap;
+use crate::HashMap;
 
 const OP_NAME: u32 = 5;
 const OP_ENTRY_POINT: u32 = 15;
@@ -87,12 +87,12 @@ pub fn check(words: &[u32]) -> Result<(), String> {
 pub fn storage_image_formats(words: Vec<u32>, formats: &[(u32, u32, u32)]) -> Vec<u32> {
 	const OP_TYPE_INT: u32 = 21;
 	const OP_TYPE_IMAGE: u32 = 25;
-	let mut unknown: HashMap<u32, Vec<u32>> = HashMap::new(); // image type -> operands
+	let mut unknown: HashMap<u32, Vec<u32>> = HashMap::default(); // image type -> operands
 	let mut sint: Vec<u32> = Vec::new();
 	let mut uint: Vec<u32> = Vec::new();
-	let mut pointers: HashMap<u32, u32> = HashMap::new();
-	let mut binding: HashMap<u32, u32> = HashMap::new();
-	let mut set: HashMap<u32, u32> = HashMap::new();
+	let mut pointers: HashMap<u32, u32> = HashMap::default();
+	let mut binding: HashMap<u32, u32> = HashMap::default();
+	let mut set: HashMap<u32, u32> = HashMap::default();
 	let mut i = 5;
 	while i < words.len() {
 		let n = (words[i] >> 16) as usize;
@@ -178,12 +178,12 @@ pub fn split_combined_samplers(words: Vec<u32>, fixed: &HashMap<u32, u32>) -> Re
 	let op = |k: usize| words[insts[k].0] & 0xffff;
 	let args = |k: usize| &words[insts[k].0 + 1..insts[k].0 + insts[k].1];
 
-	let mut sampled: HashMap<u32, u32> = HashMap::new(); // sampled image type -> image type
-	let mut pointers: HashMap<u32, (u32, u32)> = HashMap::new(); // ptr -> (class, pointee)
-	let mut comb_ptrs: HashMap<u32, u32> = HashMap::new(); // ptr to sampled image -> image type
+	let mut sampled: HashMap<u32, u32> = HashMap::default(); // sampled image type -> image type
+	let mut pointers: HashMap<u32, (u32, u32)> = HashMap::default(); // ptr -> (class, pointee)
+	let mut comb_ptrs: HashMap<u32, u32> = HashMap::default(); // ptr to sampled image -> image type
 	let mut sampler_type: Option<u32> = None;
 	// Combined variables and function parameters -> (image type, sampler id).
-	let mut combined: HashMap<u32, Combined> = HashMap::new();
+	let mut combined: HashMap<u32, Combined> = HashMap::default();
 	let mut first_type: Option<usize> = None;
 	for k in 0..insts.len() {
 		let a = args(k);
@@ -220,7 +220,7 @@ pub fn split_combined_samplers(words: Vec<u32>, fixed: &HashMap<u32, u32>) -> Re
 	// pointer right after the first OpTypeSampledImage of its image, so all
 	// precede the function types and variables that use them.
 	let mut samp_ptr = 0;
-	let mut img_ptrs: HashMap<u32, u32> = HashMap::new();
+	let mut img_ptrs: HashMap<u32, u32> = HashMap::default();
 	let mut samp_ty = 0;
 	let mut new_types: Vec<u32> = Vec::new();
 	if !combined.is_empty() {
@@ -251,9 +251,9 @@ pub fn split_combined_samplers(words: Vec<u32>, fixed: &HashMap<u32, u32>) -> Re
 	// Output blocks (GLSL `out V { ... } v;`) carry one Location on the
 	// variable; naga's spv-in drops struct outputs whose members have none,
 	// so give member i Location + i.
-	let mut struct_len: HashMap<u32, u32> = HashMap::new();
+	let mut struct_len: HashMap<u32, u32> = HashMap::default();
 	let mut member_located: Vec<(u32, u32)> = Vec::new();
-	let mut out_blocks: HashMap<u32, u32> = HashMap::new(); // var -> struct
+	let mut out_blocks: HashMap<u32, u32> = HashMap::default(); // var -> struct
 	for k in 0..insts.len() {
 		let a = args(k);
 		match op(k) {
@@ -271,7 +271,7 @@ pub fn split_combined_samplers(words: Vec<u32>, fixed: &HashMap<u32, u32>) -> Re
 			_ => {}
 		}
 	}
-	let mut set_of: HashMap<u32, u32> = HashMap::new();
+	let mut set_of: HashMap<u32, u32> = HashMap::default();
 	for k in 0..insts.len() {
 		let a = args(k);
 		if op(k) == OP_DECORATE && a.len() >= 3 && a[1] == DEC_DESCRIPTOR_SET {
@@ -281,9 +281,9 @@ pub fn split_combined_samplers(words: Vec<u32>, fixed: &HashMap<u32, u32>) -> Re
 	// A separate image and sampler at the same set and binding (HLSL via
 	// DXC: Texture2D t : register(t0) + SamplerState s : register(s0)) are
 	// one COMBINED_IMAGE_SAMPLER descriptor: the sampler goes to 2*b+1.
-	let mut binding_of: HashMap<u32, u32> = HashMap::new();
-	let mut var_kind: HashMap<u32, u32> = HashMap::new(); // var -> pointee opcode (image/sampler)
-	let mut type_op: HashMap<u32, u32> = HashMap::new();
+	let mut binding_of: HashMap<u32, u32> = HashMap::default();
+	let mut var_kind: HashMap<u32, u32> = HashMap::default(); // var -> pointee opcode (image/sampler)
+	let mut type_op: HashMap<u32, u32> = HashMap::default();
 	for k in 0..insts.len() {
 		let a = args(k);
 		match op(k) {
@@ -447,12 +447,12 @@ pub fn wrap_strided_arrays(words: Vec<u32>) -> Result<Vec<u32>, String> {
 	let args = |k: usize| &words[insts[k].0 + 1..insts[k].0 + insts[k].1];
 
 	let mut scalar32: Vec<u32> = Vec::new();
-	let mut vec_of: HashMap<u32, (u32, u32)> = HashMap::new(); // vector -> (component, count)
-	let mut stride: HashMap<u32, u32> = HashMap::new();
-	let mut arrays: HashMap<u32, u32> = HashMap::new(); // array -> element
-	let mut structs: HashMap<u32, Vec<u32>> = HashMap::new();
-	let mut pointee: HashMap<u32, u32> = HashMap::new(); // pointer type -> pointee
-	let mut consts: HashMap<u32, u32> = HashMap::new();
+	let mut vec_of: HashMap<u32, (u32, u32)> = HashMap::default(); // vector -> (component, count)
+	let mut stride: HashMap<u32, u32> = HashMap::default();
+	let mut arrays: HashMap<u32, u32> = HashMap::default(); // array -> element
+	let mut structs: HashMap<u32, Vec<u32>> = HashMap::default();
+	let mut pointee: HashMap<u32, u32> = HashMap::default(); // pointer type -> pointee
+	let mut consts: HashMap<u32, u32> = HashMap::default();
 	let mut uint_ty: Option<u32> = None;
 	for k in 0..insts.len() {
 		let a = args(k);
@@ -485,7 +485,7 @@ pub fn wrap_strided_arrays(words: Vec<u32>) -> Result<Vec<u32>, String> {
 		}
 	}
 	// array -> (wrapper struct, element, natural stride, member count)
-	let mut wrap: HashMap<u32, (u32, u32, u32, u32)> = HashMap::new();
+	let mut wrap: HashMap<u32, (u32, u32, u32, u32)> = HashMap::default();
 	let mut ids: Vec<u32> = arrays.keys().copied().collect();
 	ids.sort();
 	for arr in ids {
@@ -515,8 +515,8 @@ pub fn wrap_strided_arrays(words: Vec<u32>) -> Result<Vec<u32>, String> {
 
 	let mut out: Vec<u32> = Vec::with_capacity(words.len() + 64);
 	out.extend_from_slice(&words[..5]);
-	let mut ptr_of: HashMap<u32, u32> = HashMap::new(); // id -> pointer type
-	let mut val_ty: HashMap<u32, u32> = HashMap::new(); // loaded value -> type
+	let mut ptr_of: HashMap<u32, u32> = HashMap::default(); // id -> pointer type
+	let mut val_ty: HashMap<u32, u32> = HashMap::default(); // loaded value -> type
 	let mut zero_done = false;
 	for k in 0..insts.len() {
 		let (start, n) = insts[k];
@@ -621,8 +621,8 @@ pub fn bake_spec_constants(words: Vec<u32>, spec: &[(String, f64)]) -> Vec<u32> 
 	const OP_SPEC_CONSTANT_COMPOSITE: u32 = 51;
 	const DEC_SPEC_ID: u32 = 1;
 
-	let mut spec_id: HashMap<u32, u32> = HashMap::new();
-	let mut num: HashMap<u32, (bool, u32, bool)> = HashMap::new(); // type -> (float, width, signed)
+	let mut spec_id: HashMap<u32, u32> = HashMap::default();
+	let mut num: HashMap<u32, (bool, u32, bool)> = HashMap::default(); // type -> (float, width, signed)
 	let mut i = 5;
 	while i < words.len() {
 		let n = (words[i] >> 16) as usize;
@@ -648,8 +648,8 @@ pub fn bake_spec_constants(words: Vec<u32>, spec: &[(String, f64)]) -> Vec<u32> 
 	let _ = OP_TYPE_BOOL;
 	// The workgroup size: a (spec) constant composite decorated BuiltIn
 	// WorkgroupSize, or LocalSizeId, overrides OpExecutionMode LocalSize.
-	let mut scalar: HashMap<u32, u32> = HashMap::new();
-	let mut composite: HashMap<u32, Vec<u32>> = HashMap::new();
+	let mut scalar: HashMap<u32, u32> = HashMap::default();
+	let mut composite: HashMap<u32, Vec<u32>> = HashMap::default();
 	let mut wg_builtin: Option<u32> = None;
 	let mut i = 5;
 	while i < words.len() {
@@ -874,9 +874,9 @@ pub fn fold_spec_ops(words: Vec<u32>) -> Vec<u32> {
 		Some(r & mask(rw))
 	}
 
-	let mut types: HashMap<u32, Ty> = HashMap::new();
-	let mut scal: HashMap<u32, (u32, u64)> = HashMap::new(); // scalar constant -> (type, bits)
-	let mut comps: HashMap<u32, (u32, Vec<u32>)> = HashMap::new(); // composite constant -> (type, members)
+	let mut types: HashMap<u32, Ty> = HashMap::default();
+	let mut scal: HashMap<u32, (u32, u64)> = HashMap::default(); // scalar constant -> (type, bits)
+	let mut comps: HashMap<u32, (u32, Vec<u32>)> = HashMap::default(); // composite constant -> (type, members)
 	let mut bound = words[3];
 	let mut out: Vec<u32> = Vec::with_capacity(words.len());
 	out.extend_from_slice(&words[..5]);
@@ -1114,9 +1114,9 @@ pub fn member_access_to_variables(words: Vec<u32>) -> Vec<u32> {
 	const OP_DECORATE_STRING: u32 = 5632;
 	const DEC_NON_WRITABLE: u32 = 24;
 	const DEC_NON_READABLE: u32 = 25;
-	let (mut members, mut marked) = (HashMap::<u32, usize>::new(), HashMap::<(u32, u32), usize>::new());
-	let (mut elem, mut pointee, mut vars) = (HashMap::<u32, u32>::new(), HashMap::<u32, u32>::new(), Vec::new());
-	let mut has = std::collections::HashSet::<(u32, u32)>::new();
+	let (mut members, mut marked) = (HashMap::<u32, usize>::default(), HashMap::<(u32, u32), usize>::default());
+	let (mut elem, mut pointee, mut vars) = (HashMap::<u32, u32>::default(), HashMap::<u32, u32>::default(), Vec::new());
+	let mut has = crate::HashSet::<(u32, u32)>::default();
 	let mut last_annotation = 0;
 	let mut i = 5;
 	while i < words.len() {
@@ -1207,12 +1207,12 @@ pub fn mark_unwritten_buffers(words: Vec<u32>) -> Vec<u32> {
 	const CAP_VARIABLE_POINTERS_STORAGE_BUFFER: u32 = 4441;
 	const CAP_VARIABLE_POINTERS: u32 = 4442;
 
-	let mut has = std::collections::HashSet::<(u32, u32)>::new();
-	let (mut elem, mut pointee) = (HashMap::<u32, u32>::new(), HashMap::<u32, u32>::new());
-	let (mut set, mut binding) = (HashMap::<u32, u32>::new(), HashMap::<u32, u32>::new());
+	let mut has = crate::HashSet::<(u32, u32)>::default();
+	let (mut elem, mut pointee) = (HashMap::<u32, u32>::default(), HashMap::<u32, u32>::default());
+	let (mut set, mut binding) = (HashMap::<u32, u32>::default(), HashMap::<u32, u32>::default());
 	let mut vars: Vec<u32> = Vec::new();
-	let mut root: HashMap<u32, u32> = HashMap::new(); // pointer -> the storage variable it points into
-	let mut written = std::collections::HashSet::<u32>::new();
+	let mut root: HashMap<u32, u32> = HashMap::default(); // pointer -> the storage variable it points into
+	let mut written = crate::HashSet::<u32>::default();
 	let mut last_annotation = 0;
 	let mut in_function = false;
 	let mut i = 5;
@@ -1277,7 +1277,7 @@ pub fn mark_unwritten_buffers(words: Vec<u32>) -> Vec<u32> {
 		i += n;
 	}
 	let slot = |v: u32| (set.get(&v).copied().unwrap_or(0), binding.get(&v).copied());
-	let written_slots: std::collections::HashSet<(u32, Option<u32>)> = written.iter().map(|&v| slot(v)).collect();
+	let written_slots: crate::HashSet<(u32, Option<u32>)> = written.iter().map(|&v| slot(v)).collect();
 	let mut add = Vec::new();
 	for v in vars {
 		if has.contains(&(v, DEC_NON_WRITABLE)) || has.contains(&(v, DEC_NON_READABLE)) || written.contains(&v) || written_slots.contains(&slot(v)) {
@@ -1357,11 +1357,11 @@ pub fn misc_fixes(words: Vec<u32>) -> Vec<u32> {
 	let mut bound = words[3];
 	let mut drop_sets: Vec<u32> = Vec::new();
 	let mut point_coord: Vec<u32> = Vec::new();
-	let mut pointers: HashMap<u32, u32> = HashMap::new();
-	let mut vectors: HashMap<u32, (u32, u32)> = HashMap::new();
-	let mut structs: HashMap<u32, Vec<u32>> = HashMap::new();
-	let mut arrays: HashMap<u32, (u32, u32)> = HashMap::new();
-	let mut consts: HashMap<u32, u32> = HashMap::new();
+	let mut pointers: HashMap<u32, u32> = HashMap::default();
+	let mut vectors: HashMap<u32, (u32, u32)> = HashMap::default();
+	let mut structs: HashMap<u32, Vec<u32>> = HashMap::default();
+	let mut arrays: HashMap<u32, (u32, u32)> = HashMap::default();
+	let mut consts: HashMap<u32, u32> = HashMap::default();
 	let mut any = false;
 	let mut i = 5;
 	while i < words.len() {
@@ -1560,13 +1560,13 @@ pub fn flatten_descriptor_arrays(words: Vec<u32>, arrays: &[(u32, u32, u32, u32)
 	let op = |k: usize| words[insts[k].0] & 0xffff;
 	let args = |k: usize| &words[insts[k].0 + 1..insts[k].0 + insts[k].1];
 
-	let mut pointers: HashMap<u32, (u32, u32)> = HashMap::new();
-	let mut arr_ty: HashMap<u32, (u32, u32)> = HashMap::new(); // array -> (element, length id)
+	let mut pointers: HashMap<u32, (u32, u32)> = HashMap::default();
+	let mut arr_ty: HashMap<u32, (u32, u32)> = HashMap::default(); // array -> (element, length id)
 	let mut runtime: Vec<u32> = Vec::new();
-	let mut consts: HashMap<u32, u32> = HashMap::new();
+	let mut consts: HashMap<u32, u32> = HashMap::default();
 	let mut handle_types: Vec<u32> = Vec::new(); // image, sampler, sampled image, pointer
-	let mut binding: HashMap<u32, u32> = HashMap::new();
-	let mut set: HashMap<u32, u32> = HashMap::new();
+	let mut binding: HashMap<u32, u32> = HashMap::default();
+	let mut set: HashMap<u32, u32> = HashMap::default();
 	for k in 0..insts.len() {
 		let a = args(k);
 		match op(k) {
@@ -1596,8 +1596,8 @@ pub fn flatten_descriptor_arrays(words: Vec<u32>, arrays: &[(u32, u32, u32, u32)
 		elem_ptr: u32,
 		elems: Vec<u32>,
 	}
-	let mut targets: HashMap<u32, Target> = HashMap::new();
-	let mut elem_ptr_of: HashMap<u32, u32> = HashMap::new(); // array pointer -> element pointer
+	let mut targets: HashMap<u32, Target> = HashMap::default();
+	let mut elem_ptr_of: HashMap<u32, u32> = HashMap::default(); // array pointer -> element pointer
 	let mut flats = Vec::new();
 	for k in 0..insts.len() {
 		let a = args(k);
@@ -1648,9 +1648,9 @@ pub fn flatten_descriptor_arrays(words: Vec<u32>, arrays: &[(u32, u32, u32, u32)
 
 	let mut out: Vec<u32> = Vec::with_capacity(words.len() + 256);
 	out.extend_from_slice(&words[..5]);
-	let mut alias: HashMap<u32, u32> = HashMap::new();
-	let mut dyn_ptrs: HashMap<u32, (u32, u32, u32, u32, Vec<u32>)> = HashMap::new(); // r -> (op, type, var, index, rest)
-	let mut label_renames: HashMap<u32, u32> = HashMap::new();
+	let mut alias: HashMap<u32, u32> = HashMap::default();
+	let mut dyn_ptrs: HashMap<u32, (u32, u32, u32, u32, Vec<u32>)> = HashMap::default(); // r -> (op, type, var, index, rest)
+	let mut label_renames: HashMap<u32, u32> = HashMap::default();
 	let mut cur_label = 0u32;
 	let mut fn_end = 0usize; // index of the current function's OpFunctionEnd
 	let mut k = 0;
@@ -1800,7 +1800,7 @@ pub fn flatten_descriptor_arrays(words: Vec<u32>, arrays: &[(u32, u32, u32, u32)
 				let mut phi = Vec::new();
 				for (x, &c) in cases.iter().enumerate() {
 					out.extend(inst(OP_LABEL, &[c]));
-					let mut ren: HashMap<u32, u32> = HashMap::new();
+					let mut ren: HashMap<u32, u32> = HashMap::default();
 					for &w in &window {
 						let ow = op(w);
 						let mut aw = args(w).to_vec();
@@ -2016,13 +2016,13 @@ pub fn flatten_io_arrays(words: Vec<u32>) -> Result<Vec<u32>, String> {
 	const INTERP: [u32; 5] = [13, 14, 15, 16, 17]; // NoPerspective Flat Patch Centroid Sample
 
 	let mut bound = words[3];
-	let mut pointers: HashMap<u32, (u32, u32)> = HashMap::new();
-	let mut composite: HashMap<u32, Vec<u32>> = HashMap::new(); // array/matrix/struct -> element types
+	let mut pointers: HashMap<u32, (u32, u32)> = HashMap::default();
+	let mut composite: HashMap<u32, Vec<u32>> = HashMap::default(); // array/matrix/struct -> element types
 	let mut is_struct: Vec<u32> = Vec::new();
 	let mut vectors: Vec<u32> = Vec::new();
-	let mut consts: HashMap<u32, u32> = HashMap::new();
-	let mut located: HashMap<u32, u32> = HashMap::new();
-	let mut member_decs: HashMap<(u32, u32), Vec<(u32, Vec<u32>)>> = HashMap::new();
+	let mut consts: HashMap<u32, u32> = HashMap::default();
+	let mut located: HashMap<u32, u32> = HashMap::default();
+	let mut member_decs: HashMap<(u32, u32), Vec<(u32, Vec<u32>)>> = HashMap::default();
 	let mut builtin_structs: Vec<u32> = Vec::new();
 	let mut array_len: Vec<(u32, u32, u32)> = Vec::new();
 	let mut entry_fns: Vec<u32> = Vec::new();
@@ -2075,8 +2075,8 @@ pub fn flatten_io_arrays(words: Vec<u32>) -> Result<Vec<u32>, String> {
 		decs: Vec<Vec<(u32, Vec<u32>)>>,
 		shadow: Option<(u32, u32, u32)>, // (private var, its pointer type, composite type)
 	}
-	let mut targets: HashMap<u32, T> = HashMap::new();
-	let mut ptr_for: HashMap<(u32, u32), u32> = HashMap::new();
+	let mut targets: HashMap<u32, T> = HashMap::default();
+	let mut ptr_for: HashMap<(u32, u32), u32> = HashMap::default();
 	let mut i = 5;
 	while i < words.len() {
 		let n = (words[i] >> 16) as usize;
@@ -2139,7 +2139,7 @@ pub fn flatten_io_arrays(words: Vec<u32>) -> Result<Vec<u32>, String> {
 		i += n;
 	}
 	// The composite type of each shadowed variable, exactly: from its pointer.
-	let mut var_comp: HashMap<u32, u32> = HashMap::new();
+	let mut var_comp: HashMap<u32, u32> = HashMap::default();
 	let mut i = 5;
 	while i < words.len() {
 		let n = (words[i] >> 16) as usize;
@@ -2161,7 +2161,7 @@ pub fn flatten_io_arrays(words: Vec<u32>) -> Result<Vec<u32>, String> {
 	let max_n = targets.values().map(|t| t.elems.len()).max().unwrap_or(0) as u32;
 	let idx_consts: Vec<u32> = (0..max_n).map(|k| bound + k).collect();
 	bound += max_n;
-	let mut priv_elem_ptr: HashMap<u32, u32> = HashMap::new();
+	let mut priv_elem_ptr: HashMap<u32, u32> = HashMap::default();
 	for t in targets.values() {
 		if t.shadow.is_some() {
 			for &ty in &t.elem_tys {
@@ -2173,7 +2173,7 @@ pub fn flatten_io_arrays(words: Vec<u32>) -> Result<Vec<u32>, String> {
 		}
 	}
 
-	let mut alias: HashMap<u32, u32> = HashMap::new();
+	let mut alias: HashMap<u32, u32> = HashMap::default();
 	let mut emitted_ptrs: Vec<u32> = Vec::new();
 	let mut out: Vec<u32> = Vec::with_capacity(words.len() + 256);
 	out.extend_from_slice(&words[..5]);
@@ -2374,12 +2374,12 @@ pub fn split_misaligned_vectors(words: Vec<u32>) -> Vec<u32> {
 	const OP_COMPOSITE_EXTRACT: u32 = 81;
 	const DEC_OFFSET: u32 = 35;
 
-	let mut vectors: HashMap<u32, (u32, u32)> = HashMap::new();
+	let mut vectors: HashMap<u32, (u32, u32)> = HashMap::default();
 	let mut scalar32: Vec<u32> = Vec::new();
-	let mut structs: HashMap<u32, Vec<u32>> = HashMap::new();
-	let mut offsets: HashMap<(u32, u32), u32> = HashMap::new();
-	let mut pointers: HashMap<u32, (u32, u32)> = HashMap::new();
-	let mut consts: HashMap<u32, u32> = HashMap::new();
+	let mut structs: HashMap<u32, Vec<u32>> = HashMap::default();
+	let mut offsets: HashMap<(u32, u32), u32> = HashMap::default();
+	let mut pointers: HashMap<u32, (u32, u32)> = HashMap::default();
+	let mut consts: HashMap<u32, u32> = HashMap::default();
 	let mut i = 5;
 	while i < words.len() {
 		let n = (words[i] >> 16) as usize;
@@ -2406,7 +2406,7 @@ pub fn split_misaligned_vectors(words: Vec<u32>) -> Vec<u32> {
 		i += n;
 	}
 	// struct -> per old member: (new index, Some((component type, count)) if split)
-	let mut remap: HashMap<u32, Vec<(u32, Option<(u32, u32)>)>> = HashMap::new();
+	let mut remap: HashMap<u32, Vec<(u32, Option<(u32, u32)>)>> = HashMap::default();
 	for (&st, ms) in &structs {
 		let mut map = Vec::new();
 		let mut next = 0;
@@ -2433,7 +2433,7 @@ pub fn split_misaligned_vectors(words: Vec<u32>) -> Vec<u32> {
 	let mut bound = words[3];
 	let uint_ty = bound;
 	bound += 1;
-	let mut new_consts: HashMap<u32, u32> = HashMap::new(); // value -> id
+	let mut new_consts: HashMap<u32, u32> = HashMap::default(); // value -> id
 	let mut cid = |v: u32, bound: &mut u32| -> u32 {
 		*new_consts.entry(v).or_insert_with(|| {
 			*bound += 1;
@@ -2448,12 +2448,12 @@ pub fn split_misaligned_vectors(words: Vec<u32>) -> Vec<u32> {
 			}
 		}
 	}
-	let mut ptr_ty: HashMap<u32, u32> = HashMap::new(); // id -> pointee type
-	let mut val_ty: HashMap<u32, u32> = HashMap::new();
+	let mut ptr_ty: HashMap<u32, u32> = HashMap::default(); // id -> pointee type
+	let mut val_ty: HashMap<u32, u32> = HashMap::default();
 	// Pointers to a split vector: id -> (base pointer, first scalar index const, comp type, count, storage class)
-	let mut split_ptrs: HashMap<u32, (u32, u32, u32, u32, u32)> = HashMap::new();
-	let mut prefix: HashMap<u32, Vec<u32>> = HashMap::new(); // split pointer -> its chain up to the struct
-	let mut scalar_ptr: HashMap<(u32, u32), u32> = HashMap::new(); // (class, comp) -> pointer type
+	let mut split_ptrs: HashMap<u32, (u32, u32, u32, u32, u32)> = HashMap::default();
+	let mut prefix: HashMap<u32, Vec<u32>> = HashMap::default(); // split pointer -> its chain up to the struct
+	let mut scalar_ptr: HashMap<(u32, u32), u32> = HashMap::default(); // (class, comp) -> pointer type
 	let mut out: Vec<u32> = Vec::with_capacity(words.len() + 128);
 	out.extend_from_slice(&words[..5]);
 	let mut extra_types: Vec<u32> = Vec::new();
@@ -2771,11 +2771,11 @@ pub fn output_sample_mask(words: Vec<u32>) -> Vec<u32> {
 	const BI_SAMPLE_MASK: u32 = 20;
 	const SC_INPUT: u32 = 1;
 	let mut mask_vars = Vec::new();
-	let mut ints: HashMap<u32, bool> = HashMap::new();
-	let mut arrays: HashMap<u32, (u32, u32)> = HashMap::new(); // array type -> (element, length id)
-	let mut pointers: HashMap<u32, u32> = HashMap::new();
-	let mut consts: HashMap<u32, u32> = HashMap::new();
-	let mut vars: HashMap<u32, (u32, u32)> = HashMap::new(); // Input/Output variable -> (pointer type, class)
+	let mut ints: HashMap<u32, bool> = HashMap::default();
+	let mut arrays: HashMap<u32, (u32, u32)> = HashMap::default(); // array type -> (element, length id)
+	let mut pointers: HashMap<u32, u32> = HashMap::default();
+	let mut consts: HashMap<u32, u32> = HashMap::default();
+	let mut vars: HashMap<u32, (u32, u32)> = HashMap::default(); // Input/Output variable -> (pointer type, class)
 	let mut i = 5;
 	while i < words.len() {
 		let n = (words[i] >> 16) as usize;
@@ -2834,7 +2834,7 @@ pub fn output_sample_mask(words: Vec<u32>) -> Vec<u32> {
 	let uint = bound;
 	bound += 1;
 	let mut uint_declared = false;
-	let mut alias: HashMap<u32, u32> = HashMap::new(); // element pointer -> variable
+	let mut alias: HashMap<u32, u32> = HashMap::default(); // element pointer -> variable
 	let mut out: Vec<u32> = Vec::with_capacity(words.len() + 16);
 	out.extend_from_slice(&words[..5]);
 	let mut i = 5;
@@ -2903,7 +2903,7 @@ pub fn lower_isinf_isnan(words: Vec<u32>) -> Vec<u32> {
 	const OP_IEQUAL: u32 = 170;
 	const OP_UGREATER_THAN: u32 = 172;
 	const OP_BITWISE_AND: u32 = 199;
-	let (mut f32s, mut vectors, mut val_ty) = (Vec::new(), HashMap::<u32, (u32, u32)>::new(), HashMap::<u32, u32>::new());
+	let (mut f32s, mut vectors, mut val_ty) = (Vec::new(), HashMap::<u32, (u32, u32)>::default(), HashMap::<u32, u32>::default());
 	let mut any = false;
 	let mut i = 5;
 	while i < words.len() {
@@ -2943,7 +2943,7 @@ pub fn lower_isinf_isnan(words: Vec<u32>) -> Vec<u32> {
 	};
 	let (uint, abs_mask, inf) = (id(), id(), id());
 	// uvecN and its two constants, per component count used.
-	let mut vec_ids: HashMap<u32, (u32, u32, u32)> = HashMap::new();
+	let mut vec_ids: HashMap<u32, (u32, u32, u32)> = HashMap::default();
 	let mut i = 5;
 	while i < words.len() {
 		let n = (words[i] >> 16) as usize;
@@ -3017,7 +3017,7 @@ pub fn lower_umul_extended(words: Vec<u32>) -> Vec<u32> {
 	const OP_SHIFT_RIGHT_LOGICAL: u32 = 194;
 	const OP_BITWISE_AND: u32 = 199;
 	const OP_UMUL_EXTENDED: u32 = 151;
-	let mut structs: HashMap<u32, Vec<u32>> = HashMap::new();
+	let mut structs: HashMap<u32, Vec<u32>> = HashMap::default();
 	let mut f32s: Vec<u32> = Vec::new();
 	let mut any = false;
 	let mut i = 5;
@@ -3124,9 +3124,9 @@ pub fn int_ext_inst_signedness(words: Vec<u32>) -> Vec<u32> {
 		_ => None,
 	};
 	let mut glsl = None;
-	let mut ints: HashMap<u32, bool> = HashMap::new(); // 32-bit int type -> signed
-	let mut vectors: HashMap<u32, (u32, u32)> = HashMap::new(); // vector type -> (component, count)
-	let mut val_ty: HashMap<u32, u32> = HashMap::new();
+	let mut ints: HashMap<u32, bool> = HashMap::default(); // 32-bit int type -> signed
+	let mut vectors: HashMap<u32, (u32, u32)> = HashMap::default(); // vector type -> (component, count)
+	let mut val_ty: HashMap<u32, u32> = HashMap::default();
 	let mut cands = false;
 	let mut i = 5;
 	while i < words.len() {
@@ -3187,15 +3187,15 @@ pub fn int_ext_inst_signedness(words: Vec<u32>) -> Vec<u32> {
 	// first function.
 	let mut bound = words[3];
 	let mut decls: Vec<u32> = Vec::new();
-	let mut scalar: HashMap<bool, u32> = HashMap::new();
+	let mut scalar: HashMap<bool, u32> = HashMap::default();
 	for (&t, &s) in &ints {
 		scalar.entry(s).and_modify(|x| *x = (*x).min(t)).or_insert(t);
 	}
-	let mut vector: HashMap<(u32, u32), u32> = HashMap::new();
+	let mut vector: HashMap<(u32, u32), u32> = HashMap::default();
 	for (&t, &key) in &vectors {
 		vector.entry(key).and_modify(|x| *x = (*x).min(t)).or_insert(t);
 	}
-	let mut ty: HashMap<(bool, u32), u32> = HashMap::new();
+	let mut ty: HashMap<(bool, u32), u32> = HashMap::default();
 	for &(_, s, k) in &todo {
 		if ty.contains_key(&(s, k)) {
 			continue;
@@ -3276,7 +3276,7 @@ pub fn select_vector_logical_ops(words: Vec<u32>) -> Vec<u32> {
 	const OP_LOGICAL_OR: u32 = 166;
 	const OP_LOGICAL_AND: u32 = 167;
 	let mut bools: Vec<u32> = Vec::new();
-	let mut bvecs: HashMap<u32, (u32, u32)> = HashMap::new(); // bool vector type -> (bool, count)
+	let mut bvecs: HashMap<u32, (u32, u32)> = HashMap::default(); // bool vector type -> (bool, count)
 	let mut used: Vec<u32> = Vec::new(); // the bool vector types the ops use, in order
 	let mut i = 5;
 	while i < words.len() {
@@ -3298,8 +3298,8 @@ pub fn select_vector_logical_ops(words: Vec<u32>) -> Vec<u32> {
 	// Per bool vector type: its all-true and all-false constants.
 	let mut bound = words[3];
 	let mut decls: Vec<u32> = Vec::new();
-	let mut consts: HashMap<u32, (u32, u32)> = HashMap::new();
-	let mut scalars: HashMap<u32, (u32, u32)> = HashMap::new(); // bool type -> (true, false)
+	let mut consts: HashMap<u32, (u32, u32)> = HashMap::default();
+	let mut scalars: HashMap<u32, (u32, u32)> = HashMap::default(); // bool type -> (true, false)
 	for &v in &used {
 		let (b, k) = bvecs[&v];
 		let (t, f) = *scalars.entry(b).or_insert_with(|| {
@@ -3365,14 +3365,14 @@ pub fn merge_aliased_buffers(words: Vec<u32>) -> Vec<u32> {
 	const SC_STORAGE_BUFFER: u32 = 12;
 	const SC_UNIFORM: u32 = 2;
 
-	let mut pointers: HashMap<u32, (u32, u32)> = HashMap::new();
-	let mut structs: HashMap<u32, Vec<u32>> = HashMap::new();
-	let mut rarr: HashMap<u32, u32> = HashMap::new();
-	let mut vectors: HashMap<u32, (u32, u32)> = HashMap::new();
-	let mut binding: HashMap<u32, u32> = HashMap::new();
-	let mut set: HashMap<u32, u32> = HashMap::new();
+	let mut pointers: HashMap<u32, (u32, u32)> = HashMap::default();
+	let mut structs: HashMap<u32, Vec<u32>> = HashMap::default();
+	let mut rarr: HashMap<u32, u32> = HashMap::default();
+	let mut vectors: HashMap<u32, (u32, u32)> = HashMap::default();
+	let mut binding: HashMap<u32, u32> = HashMap::default();
+	let mut set: HashMap<u32, u32> = HashMap::default();
 	let mut vars: Vec<(u32, u32, u32)> = Vec::new(); // (var, pointer type, class)
-	let mut int_types: HashMap<u32, u32> = HashMap::new(); // int type -> signedness
+	let mut int_types: HashMap<u32, u32> = HashMap::default(); // int type -> signedness
 	let mut i = 5;
 	while i < words.len() {
 		let n = (words[i] >> 16) as usize;
@@ -3414,8 +3414,8 @@ pub fn merge_aliased_buffers(words: Vec<u32>) -> Vec<u32> {
 		rarr.get(&m[0]).copied()
 	};
 	// vector view var -> (scalar var, scalar pointer type, component type, N)
-	let mut redirect: HashMap<u32, (u32, u32, u32, u32)> = HashMap::new();
-	let mut scalar_ptr_types: HashMap<(u32, u32), u32> = HashMap::new();
+	let mut redirect: HashMap<u32, (u32, u32, u32, u32)> = HashMap::default();
+	let mut scalar_ptr_types: HashMap<(u32, u32), u32> = HashMap::default();
 	let mut bound = words[3];
 	for &(v, p, class) in &vars {
 		let Some(e) = elem(p) else { continue };
@@ -3435,7 +3435,7 @@ pub fn merge_aliased_buffers(words: Vec<u32>) -> Vec<u32> {
 	bound += 1;
 	let c0 = bound;
 	bound += 1;
-	let mut uconsts: HashMap<u32, u32> = HashMap::new();
+	let mut uconsts: HashMap<u32, u32> = HashMap::default();
 	for &(_, _, _, cnt) in redirect.values() {
 		for k in 0..=cnt {
 			uconsts.entry(k).or_insert_with(|| {
@@ -3445,7 +3445,7 @@ pub fn merge_aliased_buffers(words: Vec<u32>) -> Vec<u32> {
 		}
 	}
 	// Pointers into a vector view: id -> (scalar var, scalar ptr type, comp, N, element index id, component or none)
-	let mut vptr: HashMap<u32, (u32, u32, u32, u32, u32)> = HashMap::new();
+	let mut vptr: HashMap<u32, (u32, u32, u32, u32, u32)> = HashMap::default();
 	let mut out: Vec<u32> = Vec::with_capacity(words.len() + 256);
 	out.extend_from_slice(&words[..5]);
 	let mut first_fn = true;
@@ -3557,7 +3557,7 @@ pub fn string_words_pub(s: &str) -> Vec<u32> {
 // a statement before it was introduced", llama.cpp's count_experts).
 pub fn localize_subgroup_operands(words: Vec<u32>) -> Vec<u32> {
 	let atomic_value = |o: u32| o == 229 || (234..=242).contains(&o) || o == 6035;
-	let mut val_ty: HashMap<u32, u32> = HashMap::new();
+	let mut val_ty: HashMap<u32, u32> = HashMap::default();
 	let mut any = false;
 	let mut i = 5;
 	while i < words.len() {

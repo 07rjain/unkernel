@@ -581,6 +581,23 @@ for (const f of readdirSync(here).filter((f) => f.endsWith(".opt.spv") && !f.sta
 	if (run(f, f, { stage, entryPoint: "main", flipY: true, pushGroup: 2, spec, arrays })) check(`${f} translates`, true);
 }
 
+{
+	// The output depends on the input alone: every shader translated again,
+	// after all the others, gives the same WGSL (or the same error).
+	const all = readdirSync(here).filter((f) => f.endsWith(".spv"));
+	const once = (f: string) => {
+		const stage = f.includes(".vert.") ? "vertex" : f.includes(".frag.") ? "fragment" : "compute";
+		try {
+			return t.translate(readFileSync(new URL(f, here)), { stage, entryPoint: "main", flipY: true, pushGroup: 2 }).wgsl;
+		} catch (e) {
+			return `error: ${(e as Error).message}`;
+		}
+	};
+	const first = all.map(once);
+	const differ = all.filter((f, k) => once(f) !== first[k]);
+	check(`deterministic: ${all.length} shaders translate the same twice`, differ.length === 0, differ.join(" "));
+}
+
 try {
 	t.translate(new Uint8Array(40), { stage: "vertex", entryPoint: "main" });
 	check("garbage throws", false);

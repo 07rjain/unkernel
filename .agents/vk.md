@@ -121,7 +121,10 @@ app -> Vulkan loader (Debian libvulkan1) -> /usr/lib/kw/libvulkan_kw.so (vk/icd)
   and Safari refused) are repacked into `array<vec4<u32>, N>` words
   (`src/uniform.rs`; vk/PROTOCOL.md, Amendments), and naga validates
   with WebGPU's capabilities and WGSL's struct layouts, so the WGSL is
-  meant for every engine, not only Chrome. `vk/naga/build.sh` ->
+  meant for every engine, not only Chrome. The output depends on the input
+  alone: the passes' maps have a fixed seed (std's differ per map, and
+  their order reaches ids and declarations), and `run.ts` translates every
+  test shader twice. `vk/naga/build.sh` ->
   `$KW_BUILD/vk/kwvk-naga.wasm` (about 0.9 MB) -> `dist/kwvk-naga.wasm`.
 
 ## Build
