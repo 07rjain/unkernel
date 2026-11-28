@@ -98,6 +98,14 @@ app -> Vulkan loader (Debian libvulkan1) -> /usr/lib/kw/libvulkan_kw.so (vk/icd)
   on integers and booleans, scalar and vector; Select, FConvert,
   QuantizeToF16 and the composite operations on floats: vkQuake),
   isinf/isnan become bit tests and an `int[1]` gl_SampleMask(In) a u32.
+  GLSL.std.450's integer min, max, clamp, abs, sign and MSB get operands
+  and results of the other signedness bitcast to the opcode's (spv-in takes
+  it from the operands): naga's own writer, as wgpu uses it, emits its
+  bounds checks as UMin on i32 values (FilmCraft), and glslang findMSB(uint)
+  as FindUMsb with an int result. OpLogicalAnd/OpLogicalOr on bool vectors,
+  which spv-in types as scalars only, become OpSelect with an all-false or
+  all-true vector (naga's writer guards integer vector divisions with them:
+  egui-wgpu 0.37's fragment shaders).
   Compute helpers that read num_workgroups or workgroup_id through
   spv-in's private copies get them as arguments (`src/builtins.rs`), and
   a workgroup over the device's limits that shares memory or has barriers

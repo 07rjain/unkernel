@@ -228,6 +228,8 @@ fn translate(spv: &[u8], o: &Opts) -> Result<String, String> {
 		_ => words,
 	};
 	let words = spirv::lower_umul_extended(words);
+	let words = spirv::int_ext_inst_signedness(words);
+	let words = spirv::select_vector_logical_ops(words);
 	let words = spirv::lower_isinf_isnan(words);
 	let words = spirv::output_sample_mask(words);
 	let words = spirv::localize_subgroup_operands(words);

@@ -207,6 +207,50 @@ check("drawparams.vert: BaseVertex/BaseInstance/DrawIndex read as 0", !!dp && !/
 const fd = run("fastdiv.comp", "fastdiv.comp.spv", { stage: "compute", entryPoint: "main", pushGroup: 1, spec: { 0: 128 } });
 check("fastdiv.comp: umulExtended lowered, std430 push array repacked, no inf, spec-sized shared array", !!fd && !/inf/i.test(fd.wgsl) && has(fd, /var<uniform> \w+: kw_words;/) && has(fd, /array<f32, 64>/) && has(fd, /@workgroup_size\(128, 1, 1\)/) && JSON.stringify(fd.requires) === "[]", fd?.wgsl.slice(0, 0));
 
+// GLSL.std.450 integer ops take their signedness from the opcode (#57): findMSB(uint) has an int
+// result, and naga's SPIR-V writer emits UMin on i32 indices (u32 result) and on signed image
+// coordinates. The same module with the unsigned ops on the signed values (each OpBitcast's
+// source) and SMin as UMin: operands and results of the other signedness are bitcast.
+const is = run("intsign.comp", "intsign.comp.spv", { stage: "compute", entryPoint: "main" });
+check("intsign.comp: FindUMsb's int result bitcast", has(is, /bitcast<i32>\(firstLeadingBit\(/), is?.wgsl);
+{
+	const w = new Uint32Array(Uint8Array.from(readFileSync(new URL("intsign.comp.spv", here))).buffer);
+	const src = new Map<number, number>();
+	for (let i = 5; i < w.length; i += w[i] >>> 16) if ((w[i] & 0xffff) === 124) src.set(w[i + 2], w[i + 3]); // OpBitcast
+	for (let i = 5; i < w.length; i += w[i] >>> 16) {
+		if ((w[i] & 0xffff) !== 12) continue; // OpExtInst
+		if (w[i + 4] === 39) w[i + 4] = 38; // SMin -> UMin
+		else if ([38, 41, 44].includes(w[i + 4])) for (let k = i + 5; k < i + (w[i] >>> 16); k++) w[k] = src.get(w[k]) ?? w[k];
+	}
+	try {
+		out["intsign.mixed"] = t.translate(new Uint8Array(w.buffer), { stage: "compute", entryPoint: "main" });
+	} catch (e) {
+		check("intsign.comp, mixed signedness: translates", false, (e as Error).message);
+	}
+	const r = out["intsign.mixed"];
+	check("intsign.comp, mixed signedness: unsigned min/max/clamp on bitcast operands", ["min", "max", "clamp"].every((f) => has(r, new RegExp(`\\b${f}\\(bitcast<u32>\\(`))) && has(r, /min\(bitcast<vec2<u32>>\(/), r?.wgsl);
+	check("intsign.comp, mixed signedness: UMin on signed values clamps unsigned, result bitcast back", has(r, /bitcast<i32>\(min\(bitcast<u32>\(\w+\), bitcast<u32>\(/), r?.wgsl);
+}
+
+// OpLogicalAnd/Or on bool vectors (naga's writer: its integer vector division guard, egui-wgpu 0.37),
+// which spv-in types as scalars only: the module with its vector OpLogicalEqual as OpLogicalAnd and
+// OpLogicalNotEqual as OpLogicalOr becomes selects; the scalar && stays.
+run("boolvec.comp", "boolvec.comp.spv", { stage: "compute", entryPoint: "main" });
+{
+	const w = new Uint32Array(Uint8Array.from(readFileSync(new URL("boolvec.comp.spv", here))).buffer);
+	for (let i = 5; i < w.length; i += w[i] >>> 16) {
+		if ((w[i] & 0xffff) === 164) w[i] = (w[i] & 0xffff0000) | 167; // OpLogicalEqual -> OpLogicalAnd
+		else if ((w[i] & 0xffff) === 165) w[i] = (w[i] & 0xffff0000) | 166; // OpLogicalNotEqual -> OpLogicalOr
+	}
+	try {
+		out["boolvec.logical"] = t.translate(new Uint8Array(w.buffer), { stage: "compute", entryPoint: "main" });
+	} catch (e) {
+		check("boolvec.comp, vector LogicalAnd/Or: translates", false, (e as Error).message);
+	}
+	const r = out["boolvec.logical"];
+	check("boolvec.comp, vector LogicalAnd/Or: as selects, scalar && kept", has(r, /select\(vec2<bool>\(false, false\), /) && has(r, /select\(\w+, vec2<bool>\(true, true\), /) && has(r, /&&/), r?.wgsl);
+}
+
 // A std430 push block WGSL's uniform address space cannot lay out
 // (Firefox and Safari refuse arrays of stride 4 there): vec4<u32> words,
 // run below with known bytes. A block that fits keeps its struct.
@@ -589,6 +633,10 @@ const pipelines: [string, string, string | undefined][] = [
 	["fastdiv", "fastdiv.comp", undefined],
 	["small", "small.comp", undefined],
 	["zerodiv", "zerodiv.comp", undefined],
+	["intsign", "intsign.comp", undefined],
+	["intsign.mixed", "intsign.mixed", undefined],
+	["boolvec", "boolvec.comp", undefined],
+	["boolvec.logical", "boolvec.logical", undefined],
 	["barriercont", "barriercont.comp", undefined],
 	["texel", "texel.vert.spv", "texel.frag.spv"],
 	["texel.comp", "texel.comp.spv", undefined],

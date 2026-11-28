@@ -3101,6 +3101,248 @@ pub fn lower_umul_extended(words: Vec<u32>) -> Vec<u32> {
 	out
 }
 
+// GLSL.std.450's integer min, max, clamp, abs, sign and MSB take their
+// signedness from the opcode, and their operand and result types may have
+// either: naga's own SPIR-V writer, as wgpu uses it on Vulkan, emits its
+// bounds checks as UMin with a u32 result on an i32 index and UMin on
+// signed image coordinates (FilmCraft's effects, #57). naga's spv-in takes
+// the signedness from the operands instead, so mixed operands fail
+// validation (min(i32, u32)) and signed ones become a signed min that no
+// longer clamps negative values. 32-bit operands of the other signedness
+// are bitcast to the opcode's, and the result back to its declared type.
+pub fn int_ext_inst_signedness(words: Vec<u32>) -> Vec<u32> {
+	const OP_EXT_INST_IMPORT: u32 = 11;
+	const OP_EXT_INST: u32 = 12;
+	const OP_TYPE_INT: u32 = 21;
+	const OP_TYPE_VECTOR: u32 = 23;
+	const OP_FUNCTION: u32 = 54;
+	const OP_BITCAST: u32 = 124;
+	// GLSL.std.450 instruction -> signed
+	let signed_op = |x: u32| match x {
+		5 | 7 | 39 | 42 | 45 | 74 => Some(true), // SAbs SSign SMin SMax SClamp FindSMsb
+		38 | 41 | 44 | 75 => Some(false),        // UMin UMax UClamp FindUMsb
+		_ => None,
+	};
+	let mut glsl = None;
+	let mut ints: HashMap<u32, bool> = HashMap::new(); // 32-bit int type -> signed
+	let mut vectors: HashMap<u32, (u32, u32)> = HashMap::new(); // vector type -> (component, count)
+	let mut val_ty: HashMap<u32, u32> = HashMap::new();
+	let mut cands = false;
+	let mut i = 5;
+	while i < words.len() {
+		let n = (words[i] >> 16) as usize;
+		let o = words[i] & 0xffff;
+		let a = &words[i + 1..i + n];
+		match o {
+			OP_EXT_INST_IMPORT if read_string(&a[1..]) == "GLSL.std.450" => glsl = Some(a[0]),
+			OP_TYPE_INT if a.len() == 3 && a[1] == 32 => {
+				ints.insert(a[0], a[2] != 0);
+			}
+			OP_TYPE_VECTOR if a.len() == 3 => {
+				vectors.insert(a[0], (a[1], a[2]));
+			}
+			OP_EXT_INST if a.len() >= 5 && Some(a[2]) == glsl && signed_op(a[3]).is_some() => cands = true,
+			_ => {}
+		}
+		// Result-typed instructions: (type, id) first.
+		if n >= 3 && !(19..=39).contains(&o) && !matches!(o, 5 | 6 | 7 | 10 | 11 | 15 | 16 | 17 | 71 | 72 | 331 | 332) {
+			val_ty.insert(a[1], a[0]);
+		}
+		i += n;
+	}
+	if !cands {
+		return words;
+	}
+	// A 32-bit integer scalar or vector type as (signed, component count).
+	let shape = |t: u32| -> Option<(bool, u32)> {
+		if let Some(&s) = ints.get(&t) {
+			return Some((s, 1));
+		}
+		let &(c, k) = vectors.get(&t)?;
+		ints.get(&c).map(|&s| (s, k))
+	};
+	// The instructions to rewrite: (index, signed, count), all operands and
+	// the result of the same component count.
+	let mut todo: Vec<(usize, bool, u32)> = Vec::new();
+	let mut i = 5;
+	while i < words.len() {
+		let n = (words[i] >> 16) as usize;
+		let a = &words[i + 1..i + n];
+		if words[i] & 0xffff == OP_EXT_INST && a.len() >= 5 && Some(a[2]) == glsl {
+			if let (Some(s), Some((rs, k))) = (signed_op(a[3]), shape(a[0])) {
+				let ops: Option<Vec<_>> = a[4..].iter().map(|x| val_ty.get(x).and_then(|&t| shape(t))).collect();
+				if let Some(ops) = ops {
+					if ops.iter().all(|&(_, ok)| ok == k) && (rs != s || ops.iter().any(|&(os, _)| os != s)) {
+						todo.push((i, s, k));
+					}
+				}
+			}
+		}
+		i += n;
+	}
+	if todo.is_empty() {
+		return words;
+	}
+	// The types the rewrite needs: existing ones, else declared before the
+	// first function.
+	let mut bound = words[3];
+	let mut decls: Vec<u32> = Vec::new();
+	let mut scalar: HashMap<bool, u32> = HashMap::new();
+	for (&t, &s) in &ints {
+		scalar.entry(s).and_modify(|x| *x = (*x).min(t)).or_insert(t);
+	}
+	let mut vector: HashMap<(u32, u32), u32> = HashMap::new();
+	for (&t, &key) in &vectors {
+		vector.entry(key).and_modify(|x| *x = (*x).min(t)).or_insert(t);
+	}
+	let mut ty: HashMap<(bool, u32), u32> = HashMap::new();
+	for &(_, s, k) in &todo {
+		if ty.contains_key(&(s, k)) {
+			continue;
+		}
+		let c = *scalar.entry(s).or_insert_with(|| {
+			bound += 1;
+			decls.extend(inst(OP_TYPE_INT, &[bound - 1, 32, s as u32]));
+			bound - 1
+		});
+		let t = if k == 1 {
+			c
+		} else {
+			*vector.entry((c, k)).or_insert_with(|| {
+				bound += 1;
+				decls.extend(inst(OP_TYPE_VECTOR, &[bound - 1, c, k]));
+				bound - 1
+			})
+		};
+		ty.insert((s, k), t);
+	}
+	let mut out: Vec<u32> = Vec::with_capacity(words.len() + 8 * todo.len() + decls.len());
+	out.extend_from_slice(&words[..5]);
+	let mut todo = todo.into_iter().peekable();
+	let mut first_fn = true;
+	let mut i = 5;
+	while i < words.len() {
+		let n = (words[i] >> 16) as usize;
+		let a = &words[i + 1..i + n];
+		if words[i] & 0xffff == OP_FUNCTION && first_fn {
+			first_fn = false;
+			out.extend_from_slice(&decls);
+		}
+		match todo.peek() {
+			Some(&(at, s, k)) if at == i => {
+				todo.next();
+				let t = ty[&(s, k)];
+				let mut e = vec![t, a[1], a[2], a[3]];
+				for &x in &a[4..] {
+					if shape(val_ty[&x]).map(|(os, _)| os) == Some(s) {
+						e.push(x);
+					} else {
+						bound += 1;
+						out.extend(inst(OP_BITCAST, &[t, bound - 1, x]));
+						e.push(bound - 1);
+					}
+				}
+				if a[0] == t || shape(a[0]).map(|(rs, _)| rs) == Some(s) {
+					e[0] = a[0];
+					out.extend(inst(OP_EXT_INST, &e));
+				} else {
+					bound += 1;
+					e[1] = bound - 1;
+					out.extend(inst(OP_EXT_INST, &e));
+					out.extend(inst(OP_BITCAST, &[a[0], a[1], bound - 1]));
+				}
+			}
+			_ => out.extend_from_slice(&words[i..i + n]),
+		}
+		i += n;
+	}
+	out[3] = bound;
+	out
+}
+
+// OpLogicalAnd and OpLogicalOr on bool vectors, which naga's own SPIR-V
+// writer emits (its guard of an integer vector division: divisor == 0 ||
+// (x == MIN && divisor == -1), FilmCraft) and spv-in's type resolution
+// takes on scalars only: as OpSelect(a, b, false) and OpSelect(a, true, b),
+// componentwise as the logical ops are (both operands are evaluated).
+pub fn select_vector_logical_ops(words: Vec<u32>) -> Vec<u32> {
+	const OP_TYPE_BOOL: u32 = 20;
+	const OP_TYPE_VECTOR: u32 = 23;
+	const OP_CONSTANT_TRUE: u32 = 41;
+	const OP_CONSTANT_FALSE: u32 = 42;
+	const OP_CONSTANT_COMPOSITE: u32 = 44;
+	const OP_FUNCTION: u32 = 54;
+	const OP_SELECT: u32 = 169;
+	const OP_LOGICAL_OR: u32 = 166;
+	const OP_LOGICAL_AND: u32 = 167;
+	let mut bools: Vec<u32> = Vec::new();
+	let mut bvecs: HashMap<u32, (u32, u32)> = HashMap::new(); // bool vector type -> (bool, count)
+	let mut used: Vec<u32> = Vec::new(); // the bool vector types the ops use, in order
+	let mut i = 5;
+	while i < words.len() {
+		let n = (words[i] >> 16) as usize;
+		let a = &words[i + 1..i + n];
+		match words[i] & 0xffff {
+			OP_TYPE_BOOL => bools.push(a[0]),
+			OP_TYPE_VECTOR if a.len() == 3 && bools.contains(&a[1]) => {
+				bvecs.insert(a[0], (a[1], a[2]));
+			}
+			OP_LOGICAL_AND | OP_LOGICAL_OR if a.len() == 4 && bvecs.contains_key(&a[0]) && !used.contains(&a[0]) => used.push(a[0]),
+			_ => {}
+		}
+		i += n;
+	}
+	if used.is_empty() {
+		return words;
+	}
+	// Per bool vector type: its all-true and all-false constants.
+	let mut bound = words[3];
+	let mut decls: Vec<u32> = Vec::new();
+	let mut consts: HashMap<u32, (u32, u32)> = HashMap::new();
+	let mut scalars: HashMap<u32, (u32, u32)> = HashMap::new(); // bool type -> (true, false)
+	for &v in &used {
+		let (b, k) = bvecs[&v];
+		let (t, f) = *scalars.entry(b).or_insert_with(|| {
+			decls.extend(inst(OP_CONSTANT_TRUE, &[b, bound]));
+			decls.extend(inst(OP_CONSTANT_FALSE, &[b, bound + 1]));
+			bound += 2;
+			(bound - 2, bound - 1)
+		});
+		let (vt, vf) = (bound, bound + 1);
+		bound += 2;
+		for (id, c) in [(vt, t), (vf, f)] {
+			let mut ops = vec![v, id];
+			ops.extend(std::iter::repeat(c).take(k as usize));
+			decls.extend(inst(OP_CONSTANT_COMPOSITE, &ops));
+		}
+		consts.insert(v, (vt, vf));
+	}
+	let mut out: Vec<u32> = Vec::with_capacity(words.len() + decls.len());
+	out.extend_from_slice(&words[..5]);
+	let mut first_fn = true;
+	let mut i = 5;
+	while i < words.len() {
+		let n = (words[i] >> 16) as usize;
+		let o = words[i] & 0xffff;
+		let a = &words[i + 1..i + n];
+		if o == OP_FUNCTION && first_fn {
+			first_fn = false;
+			out.extend_from_slice(&decls);
+		}
+		let logical = (o == OP_LOGICAL_AND || o == OP_LOGICAL_OR) && a.len() == 4;
+		match if logical { consts.get(&a[0]) } else { None } {
+			Some(&(vt, vf)) => {
+				let (accept, reject) = if o == OP_LOGICAL_AND { (a[3], vf) } else { (vt, a[3]) };
+				out.extend(inst(OP_SELECT, &[a[0], a[1], a[2], accept, reject]));
+			}
+			None => out.extend_from_slice(&words[i..i + n]),
+		}
+		i += n;
+	}
+	out[3] = bound;
+	out
+}
+
 // One storage buffer bound through several views (llama.cpp: data_a as
 // float16_t[] and f16vec2[], data_b as float[] and vec4[]): WGSL allows one
 // variable per binding. When a binding has a scalar view
