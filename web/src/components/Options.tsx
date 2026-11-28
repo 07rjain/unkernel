@@ -4,7 +4,7 @@
 // ?showcase, in groups that Settings (Settings.tsx) shows in its sections:
 // MachineOptions (CPUs, memory, worker thread, JIT, verbose boot, kernel
 // command line), DistroOptions (distro, safe mode), StorageOptions (data disk),
-// NetworkOptions (Wisp), DisplayOptions (display, guest GL, guest Vulkan, sound) and
+// NetworkOptions (Wisp), TailscaleOptions (Tailscale), DisplayOptions (display, guest GL, guest Vulkan, sound) and
 // SessionOptions (suspend in the background, ask before closing). Reboot
 // saves them in localStorage and reloads (ui.nextSettings()).
 // Terminal style: on/off options are [x] check boxes, Network and Distro are
@@ -19,6 +19,10 @@
 // page cannot offer it (config.ts vkBlocker()) or the Distro chosen is not one of VK_DISTROS.
 // Suspend in the background (?autosuspend=, autosuspend.ts) offers off, at once, 30 s and 5 min,
 // plus a ?autosuspend= of other seconds; this device's default is marked.
+// Tailscale (?tailscale=1, off by default) is disabled, unticked, with the network off; its
+// fields show while it is on, the login server's key (headscale) under a disclosure. Its auth
+// key is a password field whose value Reboot keeps next to the settings, never in them, only
+// with Tailscale on and for the server chosen (tailscale.ts); a saved one is never shown.
 //
 // The fields are controlled by the store. Besides onChange, native listeners
 // on each group's form (OptionsForm; capture phase, so non-bubbling events
@@ -28,11 +32,12 @@
 // values nextSettings() reads.
 import { useEffect, useRef, useState, type ChangeEvent, type KeyboardEvent, type ReactNode } from "react";
 import { AUTO_SUSPEND_CHOICES, autoSuspendLabel } from "../autosuspend.ts";
-import { DATA_SIZES, DEFAULT_CMDLINE, dataSizeCap, DEFAULT_DISTRO, DISTROS_OFFERED, GL_DISTROS, VK_DISTROS } from "../config.ts";
+import { DATA_SIZES, DEFAULT_CMDLINE, dataSizeCap, DEFAULT_DISTRO, DISTROS_OFFERED, GL_DISTROS, TAILSCALE_DEFAULT_HOST, TAILSCALE_DEFAULT_SERVER, VK_DISTROS, tailscaleBlocker } from "../config.ts";
 import { capitalize, fmtSize } from "../format.ts";
 import { KW } from "../kw.ts";
 import { useStore, type Options as Opts } from "../store.ts";
 import { autoFont } from "../ui.ts";
+import { hasSavedAuthKey } from "../tailscale.ts";
 
 /** A field changed: the store's option of its name, or the font size (applied at once). */
 function onField(e: Event | ChangeEvent<HTMLInputElement | HTMLSelectElement>) {
@@ -312,6 +317,51 @@ export function NetworkOptions() {
 				<input id="opt-wisp" name="wisp" type="text" inputMode="url" placeholder="wss://wisp.example.com/" autoCapitalize="off" autoComplete="off" spellCheck={false}
 					value={o.wisp} onChange={onField} onKeyDown={enter} className="field h-8 px-2.5 text-[12.5px]" />
 			</Field>
+		</OptionsForm>
+	);
+}
+
+/**
+ * Tailscale: the toggle and, while it is on, the login server (empty:
+ * Tailscale's), the node's host name, an auth key (optional: without one
+ * the login is a link, tailscale.ts) and, for headscale, the login server's
+ * key. A login server this page cannot reach (config.ts tailscaleBlocker():
+ * plain http from an https page...) is said under the fields.
+ */
+export function TailscaleOptions() {
+	const o = useStore((s) => s.options);
+	const netOff = o.net === "off";
+	const shown = o.tailscale === "on" && !netOff;
+	const why = shown ? tailscaleBlocker(o.tsserver.trim(), o.tsserverkey.trim()) : null;
+	const text = { type: "text", autoCapitalize: "off", autoComplete: "off", spellCheck: false, onChange: onField, onKeyDown: enter, className: "field h-8 px-2.5 text-[12.5px]" } as const;
+	return (
+		<OptionsForm>
+			<Checks>
+				<Check id="opt-tailscale" name="tailscale" on="on" off="off" value={o.tailscale} label="Tailscale" blocked={netOff}
+					note={netOff ? "Off: needs the network" : "the guest joins your tailnet too (its peers' 100.x addresses, relayed by Tailscale's DERP servers); everything else still goes through Wisp"} />
+			</Checks>
+			<div id="opt-tailscale-fields" hidden={!shown} className="grid grid-cols-[repeat(auto-fit,minmax(220px,1fr))] gap-x-6 gap-y-4">
+				<Field label="Login server (empty: Tailscale's)">
+					<input id="opt-tsserver" name="tsserver" inputMode="url" placeholder={TAILSCALE_DEFAULT_SERVER} value={o.tsserver} {...text} />
+				</Field>
+				<Field label="Host name">
+					<input id="opt-tshost" name="tshost" placeholder={TAILSCALE_DEFAULT_HOST} value={o.tshost} {...text} />
+				</Field>
+				<Field label="Auth key (optional: else you log in with a link)" wide>
+					<input id="opt-tsauthkey" name="tsauthkey" placeholder={hasSavedAuthKey(o.tsserver) ? "one is saved for the next login" : "tskey-auth-…"} value={o.tsauthkey} {...text} type="password" />
+					<small className="text-[11.5px] text-faint">Kept in this browser only, for the next login at this server, then forgotten; never in the URL.</small>
+				</Field>
+				<details className="col-span-full" open={!!o.tsserverkey}>
+					<summary className="cursor-pointer text-[11.5px] text-faint hover:text-muted">headscale</summary>
+					<div className="mt-2">
+						<Field label="Login server key (mkey:…)">
+							<input id="opt-tsserverkey" name="tsserverkey" placeholder="mkey:…" value={o.tsserverkey} {...text} />
+							<small className="text-[11.5px] text-faint">headscale answers the page's request for it without CORS: give its <code>publicKey</code> from <code>curl SERVER/key?v=130</code>.</small>
+						</Field>
+					</div>
+				</details>
+			</div>
+			{why && <small id="opt-tailscale-note" className="text-[11.5px] text-err">Not usable: {why}.</small>}
 		</OptionsForm>
 	);
 }

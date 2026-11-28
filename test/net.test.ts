@@ -9,12 +9,13 @@ import assert from "node:assert/strict";
 import { createServer, type AddressInfo } from "node:net";
 import { createServer as createHttpServer } from "node:http";
 import dgram from "node:dgram";
-import { NetStack, UDP_IDLE_MS, ip4, ip4str, type NetBackend, type NetConnectionEvents, type NetDatagramEvents } from "../js/core/net.ts";
+import { NetStack, UDP_IDLE_MS, ip4, ip4str, type NetBackend, type NetConnectionEvents, type NetDatagramEvents, type NetTunnel } from "../js/core/net.ts";
+import { RemoteTunnel } from "../js/core/net-tunnel.ts";
 import { wispBackend } from "../js/core/net-wisp.ts";
 import { fetchRoutes } from "../js/core/net-fetch.ts";
 import { directBackend } from "../js/node/net.ts";
 import { acceptWebSocket } from "./ws-server.ts";
-import { GUEST, GUEST_MAC, collect, csum, echoTest, eth, ipv4, mkStack, tcp, udp, until, withWisp } from "./net-helpers.ts";
+import { GUEST, GUEST_MAC, collect, csum, echoTest, eth, ipv4, mkStack, parse, tcp, udp, until, withWisp } from "./net-helpers.ts";
 
 test("ARP for the gateway, none for the guest's own address", () => {
 	const { stack, out } = mkStack({});
@@ -456,4 +457,414 @@ test("Wisp handshake headers: none by default, `headers` sent as given", async (
 		srv.closeAllConnections();
 		srv.close();
 	}
+});
+
+// --- a layer-3 tunnel beside the backend (net-tunnel.ts) ---
+
+const TUN = ip4("100.64.0.5"), PEER = ip4("100.64.0.7"), NOWHERE = ip4("100.64.0.99"), SUBNET_HOST = ip4("192.168.7.1");
+
+class FakeTunnel implements NetTunnel {
+	ipv4 = TUN;
+	guestAddress = 0;
+	resets = 0;
+	mtu = 1280;
+	guestReset(): void {
+		this.resets++;
+		this.guestAddress = 0;
+	}
+	onPacket: ((ip: Uint8Array) => void) | null = null;
+	sent: Uint8Array[] = [];
+	routesIPv4(d: number): boolean { return d >>> 22 === ip4("100.64.0.0") >>> 22 || (d >>> 8) === (SUBNET_HOST >>> 8); }
+	sendPacket(ip: Uint8Array): boolean {
+		if (new DataView(ip.buffer, ip.byteOffset).getUint32(16) === NOWHERE) return false;
+		this.sent.push(ip.slice());
+		return true;
+	}
+	resolve(n: string): string[] | undefined { return n === "peer" || n === "peer.ts.test" ? ["100.64.0.7", "fd7a::7"] : undefined; }
+}
+
+function tunStack(backend: Partial<NetBackend> = {}) {
+	const tun = new FakeTunnel();
+	const out: ReturnType<typeof parse>[] = [];
+	const stack = new NetStack({ backend: backend as NetBackend, tunnel: tun });
+	stack.output = (f) => out.push(parse(f));
+	return { stack, tun, out };
+}
+
+/** Checks an IPv4 packet's header checksum and its TCP/UDP checksum (unfragmented) and returns a view. */
+function checked(ip: Uint8Array): DataView {
+	const dv = new DataView(ip.buffer, ip.byteOffset, ip.byteLength);
+	assert.equal(csum(ip, 0, 20), 0, "ip checksum");
+	assert.equal(dv.getUint16(2), ip.length, "total length");
+	const proto = ip[9]!, len = ip.length - 20, frag = dv.getUint16(6) & 0x3fff;
+	if (!frag && (proto === 6 || proto === 17)) {
+		const ps = dv.getUint16(12) + dv.getUint16(14) + dv.getUint16(16) + dv.getUint16(18) + proto + len;
+		assert.equal(csum(ip, 20, len, ps), 0, `${proto === 6 ? "tcp" : "udp"} checksum`);
+	}
+	if (!frag && proto === 1) assert.equal(csum(ip, 20, len), 0, "icmp checksum");
+	return dv;
+}
+
+/** A guest frame with DF set (the IP header checksum redone). */
+function df(f: Uint8Array): Uint8Array {
+	f[20]! |= 0x40;
+	f[24] = f[25] = 0;
+	const c = csum(f, 14, 20);
+	f[24] = c >> 8; f[25] = c & 255;
+	return f;
+}
+
+/** An IPv4 packet (no Ethernet) from `src` to `dst`, checksums filled in. */
+function rawIp(proto: number, src: number, dst: number, l4: Uint8Array): Uint8Array {
+	const p = ipv4(proto, src, dst, l4).slice(14);
+	const dv = new DataView(p.buffer);
+	if (proto === 6 || proto === 17) {
+		const at = 20 + (proto === 6 ? 16 : 6);
+		const ps = dv.getUint16(12) + dv.getUint16(14) + dv.getUint16(16) + dv.getUint16(18) + proto + l4.length;
+		dv.setUint16(at, csum(p, 20, l4.length, ps));
+	} else if (proto === 1) dv.setUint16(22, csum(p, 20, l4.length));
+	return p;
+}
+
+test("tunnel: a guest SYN skips the TCP terminator, its source rewritten and MSS clamped to 1240", () => {
+	let connects = 0;
+	const { stack, tun, out } = tunStack({ connect: () => { connects++; throw new Error("not here"); } });
+	stack.send(tcp(40000, PEER, 22, 1000, 0, 2, undefined, [2, 4, 0x05, 0xb4, 1, 1, 1, 0]));
+	assert.equal(connects, 0);
+	assert.equal(out.length, 0);
+	assert.equal(tun.sent.length, 1);
+	const dv = checked(tun.sent[0]!);
+	assert.equal(ip4str(dv.getUint32(12)), "100.64.0.5");
+	assert.equal(ip4str(dv.getUint32(16)), "100.64.0.7");
+	assert.equal(dv.getUint16(20 + 22), 1240, "MSS");
+	assert.equal(stack.stats.tunnel!.tx, 1);
+	assert.equal(stack.stats.tcpOpened, 0);
+});
+
+test("tunnel: a TSO-sized guest segment is cut into MTU-sized segments (PSH and FIN on the last)", () => {
+	const { stack, tun } = tunStack();
+	const data = Uint8Array.from({ length: 5000 }, (_, i) => (i * 7) & 255);
+	stack.send(df(tcp(40000, PEER, 80, 5000, 77, 0x10 | 0x08 | 0x01, data, [1, 1, 8, 10, 0, 0, 0, 1, 0, 0, 0, 2])));
+	assert.ok(tun.sent.length >= 5, `${tun.sent.length} segments`);
+	const got: number[] = [];
+	let seq = 5000;
+	tun.sent.forEach((p, i) => {
+		const dv = checked(p);
+		assert.ok(p.length <= 1280);
+		assert.equal(dv.getUint32(24), seq, "contiguous");
+		const flags = p[33]!, last = i === tun.sent.length - 1;
+		assert.equal(!!(flags & 0x08), last, "PSH");
+		assert.equal(!!(flags & 0x01), last, "FIN");
+		assert.equal(dv.getUint32(28), 77, "ack");
+		const body = p.subarray(20 + (p[32]! >> 4) * 4);
+		assert.equal(p[32]! >> 4, 8, "options kept");
+		got.push(...body);
+		seq += body.length;
+	});
+	assert.deepEqual(Uint8Array.from(got), data);
+	assert.equal(stack.stats.tunnel!.segmented, 1);
+});
+
+test("tunnel: oversized UDP is fragmented, or with DF answered with ICMP fragmentation needed (MTU 1280)", () => {
+	const { stack, tun, out } = tunStack();
+	const big = Uint8Array.from({ length: 1400 }, (_, i) => i & 255);
+	stack.send(df(udp(5000, PEER, 6000, big)));
+	assert.equal(tun.sent.length, 0);
+	assert.equal(out.length, 1);
+	assert.equal(out[0]!.icmpType, 3);
+	assert.equal(out[0]!.f[35], 4, "fragmentation needed");
+	assert.equal(out[0]!.dv.getUint16(40), 1280, "next-hop MTU");
+	assert.equal(ip4str(out[0]!.src!), "10.0.2.2");
+	stack.send(udp(5000, PEER, 6000, big));
+	assert.equal(tun.sent.length, 2);
+	const [a, b] = tun.sent as [Uint8Array, Uint8Array];
+	const da = checked(a), db = checked(b);
+	assert.ok(da.getUint16(6) & 0x2000, "MF on the first");
+	assert.equal(db.getUint16(6) & 0x1fff, (a.length - 20) / 8, "the second's offset");
+	// Reassembled, the datagram's checksum (computed by the tunnel path) holds.
+	const whole = new Uint8Array(20 + (a.length - 20) + (b.length - 20));
+	whole.set(a.subarray(0, 20)); whole.set(a.subarray(20), 20); whole.set(b.subarray(20), a.length);
+	const w = new DataView(whole.buffer);
+	w.setUint16(2, whole.length); w.setUint16(6, 0); w.setUint16(10, 0); w.setUint16(10, csum(whole, 0, 20));
+	checked(whole);
+	assert.deepEqual(whole.subarray(28), big);
+});
+
+test("tunnel: packets for the tunnel address reach the guest rewritten, SYN-ACK MSS clamped; others are dropped", () => {
+	const { tun, out, stack } = tunStack();
+	const synack = new Uint8Array(24);
+	const sv = new DataView(synack.buffer);
+	sv.setUint16(0, 22); sv.setUint16(2, 40000); sv.setUint32(4, 9); sv.setUint32(8, 1001);
+	synack[12] = 0x60; synack[13] = 0x12; sv.setUint16(14, 65535); synack.set([2, 4, 0x05, 0xb4], 20);
+	tun.onPacket!(rawIp(6, PEER, TUN, synack));
+	assert.equal(out.length, 1, "parse() checked the checksums");
+	assert.equal(ip4str(out[0]!.dst!), "10.0.2.15");
+	assert.equal(ip4str(out[0]!.src!), "100.64.0.7");
+	assert.equal(out[0]!.dv.getUint16(34 + 22), 1240);
+	assert.deepEqual([...out[0]!.f.subarray(0, 6)], GUEST_MAC);
+	tun.onPacket!(rawIp(6, PEER, ip4("100.64.0.6"), synack));
+	assert.equal(out.length, 1);
+	assert.equal(stack.stats.tunnel!.dropped, 1);
+});
+
+test("tunnel: ICMP errors carry the rewritten address inside, both ways", () => {
+	const { stack, tun, out } = tunStack();
+	// From the guest: port unreachable for a datagram the peer sent to the tunnel address (now 10.0.2.15).
+	const inner = rawIp(17, PEER, GUEST, udp(1, 2, 3, new Uint8Array(4)).slice(34));
+	const err = new Uint8Array(8 + inner.length);
+	err[0] = 3; err[1] = 3; err.set(inner, 8);
+	const ef = ipv4(1, GUEST, PEER, err);
+	new DataView(ef.buffer).setUint16(36, csum(ef, 34, err.length));
+	stack.send(ef);
+	assert.equal(tun.sent.length, 1);
+	const s = checked(tun.sent[0]!);
+	assert.equal(ip4str(s.getUint32(20 + 8 + 16)), "100.64.0.5", "quoted destination");
+	assert.equal(csum(tun.sent[0]!, 28, 20), 0, "quoted header checksum");
+	// To the guest: an unreachable from the peer about the tunnel address's datagram.
+	const inner2 = rawIp(17, TUN, PEER, new Uint8Array([0, 1, 0, 2, 0, 8, 0, 0]));
+	const e2 = new Uint8Array(8 + inner2.length);
+	e2[0] = 3; e2[1] = 3; e2.set(inner2, 8);
+	tun.onPacket!(rawIp(1, PEER, TUN, e2));
+	assert.equal(out.length, 1);
+	assert.equal(ip4str(out[0]!.dv.getUint32(34 + 8 + 12)), "10.0.2.15", "quoted source");
+});
+
+test("tunnel: no route is ICMP host unreachable; other destinations keep the backend; DNS asks the tunnel first", async () => {
+	const lookups: string[] = [];
+	const conns: string[] = [];
+	const { stack, tun, out } = tunStack({
+		connect: (a) => { conns.push(`${a.host}:${a.port}`); return { write() {}, end() {}, destroy() {}, pause() {}, resume() {}, buffered: 0 }; },
+		lookup: async (n) => { lookups.push(n); return ["93.184.215.14"]; },
+	});
+	stack.send(tcp(40000, NOWHERE, 22, 1, 0, 2));
+	assert.equal(out.length, 1);
+	assert.equal(out[0]!.icmpType, 3);
+	assert.equal(out[0]!.f[35], 1, "host unreachable");
+	assert.equal(stack.stats.tunnel!.noRoute, 1);
+	out.length = 0;
+	stack.send(udp(5000, SUBNET_HOST, 53, new Uint8Array(4)));
+	assert.equal(tun.sent.length, 1, "a subnet route goes to the tunnel, port 53 included");
+	stack.send(tcp(40001, ip4("1.2.3.4"), 80, 1, 0, 2));
+	assert.deepEqual(conns, ["1.2.3.4:80"]);
+	const q = (name: string, id: number, dst = ip4("10.0.2.3")) => {
+		const labels = name.split(".").flatMap((l) => [l.length, ...new TextEncoder().encode(l)]);
+		const m = Uint8Array.from([id >> 8, id & 255, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0, ...labels, 0, 0, 1, 0, 1]);
+		stack.send(udp(3000 + id, dst, 53, m));
+	};
+	q("peer", 1);
+	q("example.com", 2);
+	q("PEER.ts.test", 3, ip4("100.100.100.100"));
+	await until(() => out.filter((o) => o.sport === 53).length === 3);
+	const answers = out.filter((o) => o.sport === 53);
+	const a = (o: (typeof answers)[number]) => ip4str(o.dv.getUint32(o.f.length - 4));
+	assert.equal(a(answers.find((o) => o.dport === 3001)!), "100.64.0.7");
+	assert.equal(a(answers.find((o) => o.dport === 3002)!), "93.184.215.14");
+	const third = answers.find((o) => o.dport === 3003)!;
+	assert.equal(ip4str(third.src!), "100.100.100.100");
+	assert.equal(a(third), "100.64.0.7");
+	assert.deepEqual(lookups, ["example.com"]);
+});
+
+test("tunnel: a RemoteTunnel routes and resolves from its config and posts packets per microtask", async () => {
+	const posted: Uint8Array[][] = [];
+	const rt = new RemoteTunnel((p) => posted.push(p));
+	assert.equal(rt.routesIPv4(PEER), false);
+	rt.configure({ ipv4: "100.64.0.5", claims: ["100.64.0.0/10"], routes: ["100.64.0.7/32"], names: { peer: ["100.64.0.7"] }, suffixes: ["ts.test"], known: true, mtu: 1280 });
+	assert.equal(rt.ipv4, TUN);
+	assert.ok(rt.routesIPv4(NOWHERE));
+	const out: ReturnType<typeof parse>[] = [];
+	const stack = new NetStack({ backend: {} as NetBackend, tunnel: rt });
+	stack.output = (f) => out.push(parse(f));
+	stack.send(tcp(40000, PEER, 22, 1, 0, 2));
+	stack.send(tcp(40000, NOWHERE, 22, 1, 0, 2));
+	assert.equal(out.length, 1, "no route for .99");
+	assert.equal(posted.length, 0);
+	await Promise.resolve();
+	assert.equal(posted.length, 1);
+	assert.equal(posted[0]!.length, 1);
+	assert.deepEqual(rt.resolve("PEER."), ["100.64.0.7"]);
+	rt.deliver([rawIp(17, PEER, TUN, new Uint8Array([0, 1, 0, 2, 0, 8, 0, 0]))]);
+	assert.equal(out.length, 2);
+	assert.equal(ip4str(out[1]!.dst!), "10.0.2.15");
+});
+
+test("tunnel: the stack's own ranges never go into it, even under a peer's 10.0.0.0/8; their sources never come out of it", async () => {
+	let lookups = 0, connects = 0;
+	const sent: Uint8Array[] = [];
+	const rt = new RemoteTunnel((p) => sent.push(...p), { ipv4: "100.64.0.5", claims: ["100.64.0.0/10", "10.0.0.0/8"], routes: ["100.64.0.7/32", "10.0.0.0/8"], names: {}, suffixes: [], known: true, mtu: 1280 });
+	const out: ReturnType<typeof parse>[] = [];
+	const stack = new NetStack({
+		backend: { connect: () => { connects++; return { write() {}, end() {}, destroy() {}, pause() {}, resume() {}, buffered: 0 }; }, lookup: async () => { lookups++; return ["1.2.3.4"]; } } as unknown as NetBackend,
+		tunnel: rt, hostLoopback: true,
+	});
+	stack.output = (f) => out.push(parse(f));
+	const q = Uint8Array.from([0x12, 0x34, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0, 7, ...new TextEncoder().encode("example"), 3, 99, 111, 109, 0, 0, 1, 0, 1]);
+	stack.send(udp(5353, ip4("10.0.2.3"), 53, q));
+	stack.send(tcp(40001, ip4("10.0.2.2"), 8080, 1, 0, 2));
+	for (const d of ["127.0.0.1", "224.0.0.251", "255.255.255.255", "198.18.0.9", "198.51.100.1", "0.1.2.3"]) stack.send(udp(5000, ip4(d), 9, new Uint8Array(1)));
+	stack.send(udp(5000, ip4("10.9.9.9"), 9, new Uint8Array(1)));
+	await until(() => lookups === 1);
+	rt.flush();
+	assert.equal(connects, 1, "the gateway's TCP went to the backend (host loopback)");
+	assert.deepEqual(sent.map((p) => ip4str(new DataView(p.buffer, p.byteOffset).getUint32(16))), ["10.9.9.9"], "only the peer's route");
+	// From the tunnel: sources in the stack's ranges, or the tunnel's own address, are dropped.
+	out.length = 0;
+	for (const src of ["10.0.2.2", "10.0.2.3", "127.0.0.1", "100.64.0.5", "198.18.0.1"]) rt.deliver([rawIp(17, ip4(src), TUN, new Uint8Array([0, 1, 0, 2, 0, 8, 0, 0]))]);
+	assert.equal(out.length, 0);
+	assert.equal(stack.stats.tunnel!.dropped, 5);
+	rt.deliver([rawIp(17, ip4("10.9.9.9"), TUN, new Uint8Array([0, 1, 0, 2, 0, 8, 0, 0]))]);
+	assert.equal(out.length, 1);
+});
+
+test("tunnel: before it has an address (and after it lost it) its ranges get ICMP host unreachable, its names no backend lookup", async () => {
+	let lookups = 0, connects = 0;
+	const rt = new RemoteTunnel(() => assert.fail("nothing is sent"), { ipv4: "", claims: ["100.64.0.0/10"], routes: [], names: {}, suffixes: ["ts.net"], known: false, mtu: 1280 });
+	const out: ReturnType<typeof parse>[] = [];
+	const stack = new NetStack({
+		backend: { connect: () => { connects++; throw new Error("no"); }, lookup: async () => { lookups++; return ["1.2.3.4"]; } } as unknown as NetBackend,
+		tunnel: rt,
+	});
+	stack.output = (f) => out.push(parse(f));
+	stack.send(tcp(40000, ip4("100.101.102.103"), 22, 1000, 0, 2));
+	assert.equal(connects, 0);
+	assert.equal(out.length, 1);
+	assert.equal(out[0]!.icmpType, 3);
+	assert.equal(out[0]!.f[35], 1, "host unreachable");
+	// TCP to 100.100.100.100 never reaches the backend either.
+	stack.send(tcp(40002, ip4("100.100.100.100"), 80, 1, 0, 2));
+	assert.equal(connects, 0);
+	out.length = 0;
+	const q = (name: string, id: number) => {
+		const labels = name.split(".").flatMap((l) => [l.length, ...new TextEncoder().encode(l)]);
+		stack.send(udp(3000 + id, ip4("10.0.2.3"), 53, Uint8Array.from([id >> 8, id & 255, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0, ...labels, 0, 0, 1, 0, 1])));
+	};
+	q("real", 1);
+	q("box.tail1234.ts.net", 2);
+	q("example.com", 3);
+	await until(() => out.filter((o) => o.sport === 53).length === 3);
+	const rcode = (port: number) => out.find((o) => o.dport === port)!.payload[3]! & 15;
+	assert.equal(rcode(3001), 2, "a single label: SERVFAIL until the names are known");
+	assert.equal(rcode(3002), 2, "under ts.net: SERVFAIL");
+	assert.equal(rcode(3003), 0);
+	assert.equal(lookups, 1, "only example.com went to the backend");
+	// Known names: an unknown one under the tailnet's domain is NXDOMAIN, still without the backend.
+	rt.configure({ ipv4: "100.64.0.5", claims: ["100.64.0.0/10"], routes: ["100.64.0.7/32"], names: { peer: ["100.64.0.7"] }, suffixes: ["ts.test"], known: true, mtu: 1280 });
+	out.length = 0;
+	q("nobody.ts.test", 4);
+	q("nobody", 5);
+	await until(() => out.filter((o) => o.sport === 53).length === 2);
+	assert.equal(rcode(3004), 3);
+	assert.equal(rcode(3005), 3);
+	assert.equal(lookups, 1);
+	// Its address gone again (a logout): host unreachable again.
+	rt.configure({ ipv4: "", claims: ["100.64.0.0/10"], routes: [], names: {}, suffixes: ["ts.test"], known: false, mtu: 1280 });
+	out.length = 0;
+	stack.send(tcp(40003, PEER, 22, 1, 0, 2));
+	assert.equal(out[0]?.icmpType, 3);
+});
+
+// --- the guest owns the tunnel address (NetTunnel.guestAddress): packets pass unrewritten ---
+
+test("tunnel, address mode: guest packets from the tunnel address go as they are (checksums done, MSS clamped, TSO cut), others are refused", () => {
+	let connects = 0;
+	const { stack, tun, out } = tunStack({ connect: () => { connects++; throw new Error("no"); } });
+	tun.guestAddress = TUN;
+	const from = (f: Uint8Array, src: number) => {
+		new DataView(f.buffer).setUint32(26, src);
+		f[24] = f[25] = 0;
+		const c = csum(f, 14, 20);
+		f[24] = c >> 8; f[25] = c & 255;
+		return f;
+	};
+	stack.send(from(tcp(40000, PEER, 22, 1000, 0, 2, undefined, [2, 4, 0x05, 0xb4]), TUN));
+	assert.equal(tun.sent.length, 1);
+	const dv = checked(tun.sent[0]!);
+	assert.equal(ip4str(dv.getUint32(12)), "100.64.0.5");
+	assert.equal(dv.getUint16(20 + 22), 1240, "MSS clamped");
+	const data = Uint8Array.from({ length: 4000 }, (_, i) => i & 255);
+	stack.send(from(df(tcp(40000, PEER, 22, 1001, 9, 0x18, data)), TUN));
+	assert.ok(tun.sent.length >= 5, "cut to the MTU");
+	for (const p of tun.sent.slice(1)) { checked(p); assert.ok(p.length <= 1280); }
+	assert.ok(stack.stats.tunnel!.passed >= 5);
+	// Neither 10.0.2.15 nor the tunnel address: dropped, not to the backend either.
+	const before = tun.sent.length;
+	for (const src of ["10.0.2.99", "192.168.1.1", "100.64.0.6"]) stack.send(from(tcp(40001, PEER, 22, 1, 0, 2), ip4(src)));
+	assert.equal(tun.sent.length, before);
+	assert.equal(stack.stats.tunnel!.badSource, 3);
+	assert.equal(connects, 0);
+	// The stack's own ranges are not the tunnel's from the tunnel address either.
+	stack.send(from(tcp(40002, ip4("10.0.2.2"), 80, 1, 0, 2), TUN));
+	stack.send(from(udp(5000, ip4("10.0.2.3"), 9, new Uint8Array(1)), TUN));
+	assert.equal(tun.sent.length, before);
+	void out;
+});
+
+test("tunnel, address mode: packets for the tunnel address reach the guest unrewritten; sources are still checked", () => {
+	const { tun, out, stack } = tunStack();
+	tun.guestAddress = TUN;
+	const synack = new Uint8Array(24);
+	const sv = new DataView(synack.buffer);
+	sv.setUint16(0, 22); sv.setUint16(2, 40000); sv.setUint32(4, 9); sv.setUint32(8, 1001);
+	synack[12] = 0x60; synack[13] = 0x12; sv.setUint16(14, 65535); synack.set([2, 4, 0x05, 0xb4], 20);
+	tun.onPacket!(rawIp(6, PEER, TUN, synack));
+	assert.equal(out.length, 1, "checksums still right (parse checks them)");
+	assert.equal(ip4str(out[0]!.dst!), "100.64.0.5", "not rewritten");
+	assert.equal(out[0]!.dv.getUint16(34 + 22), 1240, "MSS clamped");
+	assert.equal(stack.stats.tunnel!.mode, "address");
+	for (const src of ["10.0.2.2", "127.0.0.1", "100.64.0.5"]) tun.onPacket!(rawIp(6, ip4(src), TUN, synack));
+	assert.equal(out.length, 1);
+	// The guest no longer owns it (a reset): rewritten again.
+	tun.guestAddress = 0;
+	tun.onPacket!(rawIp(6, PEER, TUN, synack));
+	assert.equal(ip4str(out[1]!.dst!), "10.0.2.15");
+	assert.equal(stack.stats.tunnel!.mode, "rewrite");
+});
+
+test("tunnel: a flow opened through the rewrite stays rewritten once the guest owns the address; new flows pass", () => {
+	const { tun, out, stack } = tunStack();
+	// Under the rewrite: the guest connects from 10.0.2.15:40000 and pings with id 77.
+	stack.send(tcp(40000, PEER, 22, 1000, 0, 2));
+	const echo = new Uint8Array(12); echo[0] = 8; echo[4] = 0; echo[5] = 77;
+	new DataView(echo.buffer).setUint16(2, csum(echo, 0, 12));
+	stack.send(ipv4(1, GUEST, PEER, echo));
+	tun.guestAddress = TUN; // the address appears
+	const seg = (sport: number, dport: number) => {
+		const t = new Uint8Array(20); const v = new DataView(t.buffer);
+		v.setUint16(0, sport); v.setUint16(2, dport); t[12] = 0x50; t[13] = 0x12;
+		return rawIp(6, PEER, TUN, t);
+	};
+	tun.onPacket!(seg(22, 40000));
+	assert.equal(ip4str(out.at(-1)!.dst!), "10.0.2.15", "the old connection's packets keep the rewrite");
+	const reply = new Uint8Array(12); reply[5] = 77; // rawIp() fills in the checksum
+	tun.onPacket!(rawIp(1, PEER, TUN, reply));
+	assert.equal(ip4str(out.at(-1)!.dst!), "10.0.2.15", "and the old ping's replies");
+	tun.onPacket!(seg(22, 40001));
+	assert.equal(ip4str(out.at(-1)!.dst!), "100.64.0.5", "a new flow passes as it is");
+	assert.equal(stack.stats.tunnel!.passed, 1);
+});
+
+test("tunnel: a DHCP discover tells the tunnel the guest set its network up again", () => {
+	const { stack, tun } = tunStack();
+	tun.guestAddress = TUN;
+	const p = new Uint8Array(244);
+	p[0] = 1; p[1] = 1; p[2] = 6; p.set(GUEST_MAC, 28);
+	new DataView(p.buffer).setUint32(236, 0x63825363);
+	p.set([53, 1, 1, 255], 240);
+	stack.send(udp(68, 0xffffffff, 67, p, 0));
+	assert.equal(tun.resets, 1);
+	assert.equal(tun.guestAddress, 0);
+	p.set([53, 1, 3, 255], 240); // a REQUEST (a renewal) is not one
+	stack.send(udp(68, 0xffffffff, 67, p, 0));
+	assert.equal(tun.resets, 1);
+});
+
+test("tunnel: a RemoteTunnel takes the guest's address from its config and drops it at a reset", () => {
+	let resets = 0;
+	const rt = new RemoteTunnel(() => {}, { ipv4: "100.64.0.5", guest: "100.64.0.5", claims: ["100.64.0.0/10"], routes: [], names: {}, suffixes: [], known: true, mtu: 1280 }, () => resets++);
+	assert.equal(rt.guestAddress, TUN);
+	rt.guestReset();
+	assert.equal(rt.guestAddress, 0);
+	assert.equal(resets, 1);
+	rt.configure({ ipv4: "100.64.0.5", guest: "", claims: ["100.64.0.0/10"], routes: [], names: {}, suffixes: [], known: true, mtu: 1280 });
+	assert.equal(rt.guestAddress, 0);
 });

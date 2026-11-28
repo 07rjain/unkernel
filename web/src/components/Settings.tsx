@@ -9,7 +9,9 @@
 // - Storage (the old Guest tab's name opens it): the data disk option, its
 //   state, the safe-mode note and its actions (Export, Import, Reset, Safe
 //   mode);
-// - Network: Wisp, and the preview of the guest's web servers;
+// - Network: Wisp, Tailscale (the option, and the node's status: the login
+//   link, its address, Log out; tailscale.ts), and the preview of the guest's
+//   web servers;
 // - Display and sound: display, guest GL, sound, the terminal font size (at
 //   once);
 // - Desktop: the wallpaper and its dim and blur (at once, DesktopSettings.tsx);
@@ -27,13 +29,14 @@ import { useRef, useState } from "react";
 import { KW } from "../kw.ts";
 import { lastPreviewPort, openPreview, previewSupported } from "../preview.ts";
 import { APPLE, CHORD, COMMANDS, DIALOG_KEYS, PREFIX, directKeys, keyFor } from "../keys.ts";
-import { useStore, type Tab } from "../store.ts";
+import { ui$, useStore, type Tab, type TailscaleView } from "../store.ts";
+import { acceptTailscaleLink, forgetDevice, ignoreTailscaleLink, openLogin, tailscaleFacts, tailscaleLine } from "../tailscale.ts";
 import { AboutInfo } from "./About.tsx";
 import { AppShell, H3, K, type SectionDef } from "./AppShell.tsx";
 import { Keyboard } from "./KeysHud.tsx";
 import { DesktopSettings } from "./DesktopSettings.tsx";
 import { DiskIcon, DisplayIcon, KeysIcon, LayersIcon, MemIcon, PauseIcon, PreviewIcon, Triangle, WallpaperIcon } from "./icons.tsx";
-import { DisplayOptions, DistroOptions, FontSize, MachineOptions, NetworkOptions, SessionOptions, StorageOptions } from "./Options.tsx";
+import { DisplayOptions, DistroOptions, FontSize, MachineOptions, NetworkOptions, SessionOptions, StorageOptions, TailscaleOptions } from "./Options.tsx";
 
 const SECTIONS: SectionDef[] = [
 	{ id: "boot", name: "Machine", icon: <MemIcon size={14} />, desc: "The virtual machine and the kernel. Applied when you reboot." },
@@ -50,6 +53,7 @@ const SECTIONS: SectionDef[] = [
 const SETTING_SECTION: Record<string, Tab> = {
 	mem: "boot", cpus: "boot", worker: "boot", jit: "boot", verbose: "boot", append: "boot",
 	distro: "distro", root: "distro", data: "storage", datasize: "storage", wisp: "network",
+	tailscale: "network", tsserver: "network", tsserverkey: "network", tshost: "network",
 	display: "display", gl: "display", vk: "display", sound: "display", autosuspend: "session", askleave: "session",
 };
 
@@ -59,6 +63,7 @@ function changedSections(): Set<Tab> {
 	const out = new Set<Tab>();
 	for (const k of new Set([...Object.keys(next), ...Object.keys(cur)]))
 		if (next[k] !== cur[k] && SETTING_SECTION[k]) out.add(SETTING_SECTION[k]);
+	if (ui$().get().options.tsauthkey.trim()) out.add("network"); // a new auth key, no setting (ui.ts reboot())
 	return out;
 }
 
@@ -110,6 +115,9 @@ function Network() {
 	return (
 		<>
 			<NetworkOptions />
+			<H3>Tailscale</H3>
+			<TailscaleOptions />
+			<TailscaleStatus />
 			<H3>Guest web servers</H3>
 			<PreviewOpen />
 		</>
@@ -138,6 +146,55 @@ function DataDisk() {
 					onChange={(e) => { const f = e.currentTarget.files?.[0]; if (f) ui.dataImport(f); }} />
 			</div>
 		</>
+	);
+}
+
+/** A node logged in at its login server (Log out, rather than Forget: tailscale.ts forgetDevice()). */
+const LOGGED_IN: readonly TailscaleView["state"][] = ["connecting", "needs-machine-auth", "running"];
+/** No node runs this boot (nothing to stop: Forget only clears saved keys). */
+const NO_NODE: readonly TailscaleView["state"][] = ["off", "blocked", "ask", "failed", "loading", "stopped", "logged-out"];
+
+/**
+ * The guest's Tailscale node (tailscale.ts, from its status events): its
+ * state, the login link while it waits for one (a link, so opening it is the
+ * user's click), its address, name, tailnet and home relay once running, and
+ * Log out (or Forget, for keys saved from another boot).
+ */
+function TailscaleStatus() {
+	const v = useStore((s) => s.tailscale);
+	const facts = tailscaleFacts(v);
+	const quiet = v.state === "off" && !v.saved;
+	return (
+		<div id="tailscale-status" data-state={v.state} className="mt-3" hidden={quiet}>
+			<p className={v.state === "failed" || v.state === "blocked" || v.state === "ask" ? "text-warn" : "text-muted"}>{tailscaleLine(v)}</p>
+			{v.state === "ask" && (
+				<div className="mt-2 flex flex-wrap gap-2">
+					<button id="tailscale-accept" type="button" className="btn btn-sm" onClick={() => void acceptTailscaleLink()}>Enable and reboot…</button>
+					<button id="tailscale-ignore" type="button" className="btn btn-sm" onClick={ignoreTailscaleLink}>Ignore</button>
+				</div>
+			)}
+			{v.state === "needs-login" && v.authURL && (
+				<div className="mt-2 border-l-2 border-accent pl-3">
+					<a id="tailscale-login" href={v.authURL} target="_blank" rel="noopener noreferrer" className="btn btn-sm btn-primary"
+						onClick={(e) => { e.preventDefault(); openLogin(v.authURL!); }}>Log in to Tailscale</a>
+					<p className="mt-1.5 text-[11.5px] break-all text-faint">{v.authURL}</p>
+				</div>
+			)}
+			{facts.length > 0 && (
+				<dl className="mt-2 grid grid-cols-[minmax(96px,auto)_1fr] gap-x-4 gap-y-1">
+					{facts.map(([k, x]) => <div key={k} className="contents"><dt className="text-faint">{k}</dt><dd className="break-all text-fg">{x}</dd></div>)}
+				</dl>
+			)}
+			{v.error && v.state !== "failed" && v.state !== "blocked" && v.state !== "off" && v.state !== "ask" && <p className="mt-2 text-[11.5px] break-words text-warn">{v.error}</p>}
+			{(v.saved || !NO_NODE.includes(v.state)) && (
+				<div className="mt-3">
+					<button id="tailscale-logout" type="button" className="btn btn-sm" onClick={() => void forgetDevice()}
+						title="Log out at the login server (where this boot's node runs) and forget this device's Tailscale keys in this browser">
+						{LOGGED_IN.includes(v.state) ? "Log out" : "Forget this device"}
+					</button>
+				</div>
+			)}
+		</div>
 	);
 }
 

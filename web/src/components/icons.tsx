@@ -94,6 +94,32 @@ export const NetIcon = ({ off, size = 15, ...p }: P & { off?: boolean }) => (
 		{off && <path d="M4 4l16 16" />}
 	</Icon>
 );
+/**
+ * Tailscale's mark, a 3x3 grid of dots (the middle row and the centre of the bottom row
+ * solid, the others faint), filled in currentColor at the bar's icon size: the top bar's
+ * Tailscale item (TopBar.tsx). `kind` (tailscale.ts tailscaleKind()) changes its shape, not
+ * only its colour: "pending" only the centre dot solid; "attention" a badge cut into the top
+ * right corner; "error" struck through; "off" every dot faint.
+ */
+export function TailscaleMark({ kind = "ok", size = 14, className }: P & { kind?: "ok" | "pending" | "attention" | "error" | "off" }) {
+	const solid = (x: number, y: number) => kind === "off" ? false : kind === "pending" ? x === 12 && y === 12 : y === 12 || (x === 12 && y === 19);
+	const cut = kind === "attention" ? "kw-ts-cut-badge" : kind === "error" ? "kw-ts-cut-strike" : undefined;
+	return (
+		<svg width={size} height={size} viewBox="0 0 24 24" aria-hidden="true" className={className}>
+			{cut && (
+				<mask id={cut}>
+					<rect width="24" height="24" fill="#fff" />
+					{kind === "attention" ? <circle cx="20" cy="4" r="5.5" fill="#000" /> : <path d="M2.5 2.5l19 19" stroke="#000" strokeWidth="5" strokeLinecap="round" />}
+				</mask>
+			)}
+			<g fill="currentColor" mask={cut ? `url(#${cut})` : undefined}>
+				{[5, 12, 19].flatMap((y) => [5, 12, 19].map((x) => <circle key={`${x},${y}`} cx={x} cy={y} r="2.7" fillOpacity={solid(x, y) ? 1 : 0.35} />))}
+			</g>
+			{kind === "attention" && <circle cx="20" cy="4" r="3.6" fill="currentColor" />}
+			{kind === "error" && <path d="M2.5 2.5l19 19" stroke="currentColor" strokeWidth="2" strokeLinecap="round" />}
+		</svg>
+	);
+}
 /** Three stacked sheets: the distro (Settings). */
 export const LayersIcon = ({ size = 14, ...p }: P) => <Icon size={size} {...p}><path d="M12 3 2.5 8 12 13l9.5-5L12 3Z" /><path d="m2.5 12 9.5 5 9.5-5M2.5 16l9.5 5 9.5-5" /></Icon>;
 /** A compact keyboard, one row of keys and a space bar: the shortcuts (Settings' Keyboard). */

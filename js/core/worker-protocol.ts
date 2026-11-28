@@ -12,6 +12,7 @@
 // existing ones.
 
 import type { DiskSpec, DiskState, NetSpec, SkippedDisk } from "./devices.ts";
+import type { NetTunnelConfig } from "./net-tunnel.ts";
 import type { DistroInfo } from "./distro.ts";
 import type { DisplayMode, DisplaySize } from "./display.ts";
 import type { SoundEvent, SoundFormat, SoundState } from "./sound.ts";
@@ -48,6 +49,14 @@ export interface WorkerBootSpec {
 	/** The distro image as a read-only disk spec (CreateKernelOptions.distro), the first disk. */
 	distro?: DiskSpec;
 	net?: NetSpec;
+	/**
+	 * The net spec's `tailscale` runs on the owner (it is not in `net`): the
+	 * worker's NetStack gets a RemoteTunnel (net-tunnel.ts) configured with
+	 * this (the tunnel as it was at boot, so its ranges are claimed from the
+	 * first packet), whose packets cross as "tunnel" messages both ways and
+	 * its later routes and names as "tunnel-config".
+	 */
+	netTunnel?: NetTunnelConfig;
 	/** Milliseconds between stats snapshots while running. */
 	statsIntervalMs: number;
 	/** Milliseconds the owner took to load and compile the kernel, when it did (the worker's stats report it). */
@@ -143,6 +152,10 @@ export type ToWorker =
 	| { t: "kick" }
 	/** vsock packets for the guest (header and payload each; transferred), in order; the shared transport puts them in its ring instead (worker-shared.ts). */
 	| { t: "vsock"; packets: Uint8Array[] }
+	/** netTunnel: IPv4 packets from the tunnel for the guest (transferred), in order. */
+	| { t: "tunnel"; packets: Uint8Array[] }
+	/** netTunnel: the tunnel's address, routes and names, whenever they change. */
+	| { t: "tunnel-config"; config: NetTunnelConfig }
 	/** A kwshm call (shm.ts) for the worker's ShmDevice; answered by "shm-result" with the same rid. */
 	| { t: "shm"; rid: number; call: ShmCall }
 	/** virtio-gpu 3D: the renderer's capsets and formats (or why there is none). */
@@ -204,6 +217,10 @@ export type FromWorker =
 	| { t: "sound-wake" }
 	/** vsock packets from the guest (transferred), in order; posted from inside the import once 64 KiB or 64 packets are waiting, else per microtask. */
 	| { t: "vsock"; packets: Uint8Array[] }
+	/** netTunnel: the guest's IPv4 packets for the tunnel (source rewritten; transferred), in order, posted like "vsock". */
+	| { t: "tunnel"; packets: Uint8Array[] }
+	/** netTunnel: the guest set its network up again (a DHCP discover): the owner configures its tunnel address again. */
+	| { t: "tunnel-reset" }
 	/** virtio-gpu 3D: a command for the owner's renderer (data transferred), answered by "gpu-reply" when it has a rid. */
 	| { t: "gpu"; req: GpuRequest; rid?: number }
 	/** virtio-gpu 3D: the guest's first 3D use: load the renderer if it is not loaded or loading ("gpu-init" follows). */

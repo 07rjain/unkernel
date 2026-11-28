@@ -1739,7 +1739,8 @@ parts that are easy to get wrong.
   `lookup`), each UDP flow to its optional `udp`. `net` may also be a spec
   (Worker mode).
 - The stack answers pings to the gateway and DNS addresses itself; an echo
-  request to another host goes to the backend's optional `ping` (3 s, at
+  request to another host (not one a tunnel routes: that goes to the
+  tunnel, net-tunnel.ts) goes to the backend's optional `ping` (3 s, at
   most 64 in flight, more are dropped), and the reply carries the guest's
   id, sequence and data. Neither built-in backend has `ping` (it is a hook
   for other backends; `fetchRoutes` forwards it), and without it the
@@ -1750,7 +1751,7 @@ parts that are easy to get wrong.
   backend's ECONNREFUSED reaches the guest as ICMP port unreachable, and
   so does UDP with no `udp` or to the subnet. Datagrams from the host may
   exceed the MTU (kwnet takes any frame); the guest's may not (no IP
-  fragments).
+  fragments, except to a tunnel).
 - `directBackend()` (Node only, the CLI's default) uses host sockets (a
   connected `dgram` socket per UDP flow) and `dns.lookup`. With
   `hostLoopback`, 10.0.2.2 goes to the host's 127.0.0.1.
@@ -1797,6 +1798,9 @@ parts that are easy to get wrong.
   `deb.debian.org` to a CORS mirror (`web/src/config.ts` DEFAULT_ROUTES,
   `?routes=0` turns it off).
 - Not implemented: IPv6, IP fragments, ICMP other than echo, SACK,
-  timestamps and inbound connections and datagrams. A raw-Ethernet
+  timestamps and inbound connections and datagrams (except from a
+  tunnel's peers: `NetSpec.tailscale`; the guest then gets the tailnet
+  address on a `tailscale0` from the host through kwtty, and without it
+  10.0.2.15 is rewritten to the tailnet address). A raw-Ethernet
   relay backend is not useful: v86's relay gave DHCP but no upstream DNS
   or TCP.

@@ -5,13 +5,14 @@
 // Usage below (`unkernel --help`); exit codes: 0 power off, 1 halt (or boot
 // failure), 2 restart, 124 --timeout, 253 panic, 254 wasm trap, 255 fatal.
 
-import { existsSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import * as nodeModule from "node:module";
 import { createServer, type Server, type Socket } from "node:net";
 import { fileURLToPath } from "node:url";
 import path from "node:path";
 import type { BlockDevice } from "./core/block.ts";
 import type { DiskSpec, NetSpec } from "./core/devices.ts";
+import type { TailscaleEvent } from "./core/tailscale/client.ts";
 import type { DisplayMode } from "./core/display.ts";
 import type { InputState } from "./core/input.ts";
 import type { KernelHandle } from "./core/instance.ts";
@@ -32,7 +33,7 @@ nodeModule.enableCompileCache?.();
 const {
 	BTN_LEFT, BTN_MIDDLE, BTN_RIGHT, KernelInstance, NetStack, bundledBoot, cliSound, createImageFromKwsparse, createKernelOn,
 	decodeSnapshot, directBackend, distroFetcher, domCodeToLinux, encodeSnapshot, formatProfile, frameToPpm, isCheckout,
-	moduleIsMemory64, nodeFs, nodePlatform, openDisk, serveWasiPrograms, smpKernelFromBundle, symbolizeProfile, wispBackend,
+	moduleIsMemory64, nodeFs, nodePlatform, openDisk, serveWasiPrograms, smpKernelFromBundle, symbolizeProfile, tailscaleArgs, wispBackend,
 } = await import("./node/cli-imports.ts");
 
 // Next to this file, like the Node entry's (this module is an entry too, so
@@ -48,6 +49,8 @@ const USAGE = `Usage: unkernel [kernel.wasm | --kernel kernel.wasm] [--distro al
        [--disk image.ext4[:ro]|URL[:ro]]... [--snapshot]
        [--data FILE [--data-template FILE.kwsparse.gz]]
        [--no-net | --net-wisp URL] [--net-mtu N] [--no-jit] [--display[=WxH[@DPI]]] [--gpu]
+       [--tailscale] [--tailscale-authkey KEY] [--tailscale-state FILE] [--tailscale-login-server URL]
+       [--tailscale-hostname NAME] [--tailscale-accept-routes] [--tailscale-rewrite]
        [--sound | --sound-wav FILE] [--no-vsock] [--shm] [--worker[=shared|messages]] [--cpus N]
        [--mount HOSTDIR:GUESTPATH[:ro]]... [--forward HOSTPORT:GUESTPORT]... [--wasi]
        [--restore FILE]
@@ -109,6 +112,17 @@ Networking (a user-mode NAT of TCP and UDP over host sockets) is on by
 default: --no-net disables it, --net-mtu N sets the MTU handed out by DHCP.
 The guest is 10.0.2.15, gateway 10.0.2.2 (= host 127.0.0.1), DNS 10.0.2.3.
 --net-wisp URL sends the guest's TCP and UDP through a Wisp server instead.
+--tailscale (or any --tailscale-* option) also joins a tailnet: the guest
+reaches its peers' 100.x addresses through a Tailscale node relayed over
+DERP, and they reach the guest, which gets the address on a tailscale0
+interface (--tailscale-rewrite: not; 10.0.2.15 is mapped to it instead).
+The key is --tailscale-authkey KEY, else TS_AUTHKEY from the environment
+(read only when a --tailscale* option is given; it turns nothing on by
+itself), else the saved state; without one the login is interactive (the
+URL is printed). --tailscale-accept-routes adds the peers' subnet routes,
+--tailscale-login-server URL names the control server (headscale's
+server_url; default Tailscale's), --tailscale-hostname NAME the node (default
+unkernel), --tailscale-state FILE keeps its keys between runs (made 0600).
 
 kwemu's JIT tier (hot guest code compiled to WebAssembly) is offered by default;
 --no-jit runs the interpreter only (a kernel built without the JIT never
@@ -443,11 +457,27 @@ const log = (m: string) => process.stderr.write(m + "\n");
 const wisp = opt("net-wisp");
 const mtu = opt("net-mtu");
 const useNet = !flag("no-net");
-// With --worker the network crosses as a spec.
-const netSpec: NetSpec | undefined = useNet && worker
-	? { kind: "net", backend: wisp ? { kind: "wisp", servers: wisp } : { kind: "direct" }, hostLoopback: !wisp, mtu: mtu ? Number(mtu) : undefined }
+// --tailscale*: the network is a spec with `tailscale` (in both modes), its state kept in a file.
+// Only a flag turns it on; TS_AUTHKEY in the environment is then a source for the key, never a switch.
+const tsStatePath = opt("tailscale-state");
+if (tsStatePath && existsSync(tsStatePath)) chmodSync(tsStatePath, 0o600); // the node's keys
+const tsArgs = useNet ? tailscaleArgs(args, process.env) : undefined;
+const tailscale = tsArgs && {
+	...tsArgs,
+	state: tsStatePath && existsSync(tsStatePath) ? JSON.parse(readFileSync(tsStatePath, "utf8")) : undefined,
+};
+const onTailscale = (e: TailscaleEvent) => {
+	if (e.type === "authurl") log(`[tailscale] to log in, visit ${e.url}`);
+	else if (e.type === "state" && tsStatePath) {
+		writeFileSync(tsStatePath, JSON.stringify(e.state, null, 2) + "\n", { mode: 0o600 });
+		chmodSync(tsStatePath, 0o600); // mode applies only to a new file
+	}
+};
+// With --worker (or --tailscale-*) the network is a spec.
+const netSpec: NetSpec | undefined = useNet && (worker || tailscale)
+	? { kind: "net", backend: wisp ? { kind: "wisp", servers: wisp } : { kind: "direct" }, hostLoopback: !wisp, mtu: mtu ? Number(mtu) : undefined, tailscale }
 	: undefined;
-const net = !useNet || worker ? undefined : new NetStack({
+const net = !useNet || netSpec ? undefined : new NetStack({
 	backend: wisp ? wispBackend(wisp, { log }) : directBackend(),
 	hostLoopback: !wisp, mtu: mtu ? Number(mtu) : undefined, log,
 });
@@ -586,13 +616,14 @@ try {
 		restore,
 		distro,
 		profile,
+		onTailscale,
 	};
 	vm = worker ? await createKernelOn(nodePlatform(bundledKernelUrl), {
 		...common, worker: true, disks: diskSpecsOut, net: netSpec,
 		shared: workerTransport === "messages" ? false : workerTransport === "shared" ? true : undefined,
 		transferRestore: true,
 	})
-		: await createKernelOn(nodePlatform(bundledKernelUrl), { ...common, disks, net });
+		: await createKernelOn(nodePlatform(bundledKernelUrl), { ...common, disks, net: net ?? netSpec });
 	if (worker) log(`[host] kernel worker: input and frames by ${vm.transport === "shared" ? "shared memory" : "messages"}`);
 	if (vm.distro) log(`[host] distro: ${/^https?:/.test(vm.distro.name) ? vm.distro.name : rel(vm.distro.name)} is /dev/wda (${vm.distro.fs}, label ${vm.distro.label}, ${(vm.distro.size / 1048576).toFixed(1)} MiB, read-only)`);
 	if (flag("wasi")) serveWasiPrograms(vm.vsock!, { log });

@@ -31,7 +31,8 @@ their top):
   `hooks.ts`, `format.ts`.
 - The machine: `boot.ts` (terminal and boot, a separate chunk loaded only
   after the preflight passes), `sdk.ts`, `net.ts` (Wisp, and the
-  plain-HTTP hosts answered with `fetch()`), `apk.ts` (apk index
+  plain-HTTP hosts answered with `fetch()`), `tailscale.ts` (the Tailscale
+  option: its saved keys, login link and status), `apk.ts` (apk index
   prefetch), `download.ts` (files the page fetches for the guest),
   `drop.ts` and `upload.ts` (host files dropped on the page, into the guest),
   `sudo.ts` (root in the guest: `SUDO_SH`, `execAsRoot()`), `data.ts` (the
@@ -276,7 +277,7 @@ deploying the page needs no kernel toolchain.
 
 - Settings live in localStorage `kw.settings` (config.ts `SETTINGS_KEY`:
   the parameter names and values, only those that differ from the
-  defaults). Reboot saves the options there and loads the bare URL; a URL
+  defaults; secrets are no settings: Tailscale's, below). Reboot saves the options there and loads the bare URL; a URL
   parameter of the same name overrides the saved one for that load (the
   browser tests use that), and the page never writes the URL (where
   localStorage refuses, Reboot puts them in the URL instead). Every saved
@@ -433,6 +434,34 @@ deploying the page needs no kernel toolchain.
   through Wisp too). A page served from an origin outside the
   Wisp server's allow list needs its own Wisp server (js.md). A `ws://`
   server is blocked as mixed content on an `https://` page.
+- Tailscale (`?tailscale=1`, off by default; Settings, Network;
+  `tailscale.ts`, described at its top): the network becomes a spec with
+  the SDK's `tailscale` in both modes (js.md, Network), the node on the
+  page's thread. Its client is a chunk of its own, which only a load with
+  the option fetches (`tailscaleSpec()`, before the boot): web/src imports
+  only its types and `loadTailscale()`. `?tsserver=`, `?tsserverkey=` and
+  `?tshost=` are settings; the auth key and the node's keys
+  (`onTailscale`'s state) are not: localStorage `kw.tailscale` only, never
+  the URL, a log (the login link is replaced there too) or a session, each
+  kept for the login server (origin) it belongs to and given only to that
+  one (a node per server; one auth key, saved by Reboot only with Tailscale
+  on and dropped when it is turned off, the server changes or a login
+  succeeds). Unlike the other settings, a URL parameter alone does not turn
+  Tailscale on or change its server or key (config.ts `tailscaleAsk`): that
+  load starts no node, and the status line and a toast offer "Enable and
+  reboot", which names the server and asks first. The login link is linked
+  and opened only when it is http(s). A login server the page cannot reach
+  (config.ts `tailscaleBlocker()`: plain http from an https page, loopback
+  excepted) or a client that does not load boots with Wisp only and says
+  why. Checked 2026-11-28 with headless Chromium (scratch scripts, not in
+  `web/test/`) on a built page over http on 127.0.0.1: off (the chunk not
+  fetched), a login server with nothing behind it (inline and worker mode:
+  the guest boots with Wisp), a blocked server, `?net=0`; and against the
+  SDK tests' headscale (`test/tailscale-fixture.ts`, embedded DERP) with
+  saved settings: the interactive login, the same node after a reload, a
+  URL naming another server (no request reached it until the prompt was
+  accepted), Log out, and an auth key typed in Settings through Reboot. Not
+  against Tailscale's own server, nor on an https page.
 - The distro (above): `?distro=<name>` (default `debian`, else the first
   image; an unknown name boots the default, with a warning line, a toast,
   the Distro row in System's Environment and the option's note; `none` attaches
@@ -617,8 +646,12 @@ deploying the page needs no kernel toolchain.
   and `#tb-gpu` while guest GL's or guest Vulkan's renderer is loaded: its
   bar the share of the page's time the two renderers took together, its
   tooltip each one's figures), which open
-  Resources, and the Control Center's item (`#tb-status`,
-  `#tb-status-label`). The bar always shows.
+  Resources, Tailscale's item (`#tb-ts`, always; from sm up, but always
+  while it needs the user: Tailscale's mark, whose shape says the state
+  (`data-kind`), faint while it is off or not set up; a click opens its
+  panel, below; nothing of the client loads for it), and the Control
+  Center's item
+  (`#tb-status`, `#tb-status-label`). The bar always shows.
 - Control Center (`ControlCenter.tsx`, `#tb-cc`), opened by hovering or
   clicking `#tb-status`:
   the state and the uptime, quick buttons for what applies at once (full
@@ -632,7 +665,18 @@ deploying the page needs no kernel toolchain.
   a meter (that resource's row marked), under the last meter:
   every resource's sparkline and facts (`Glance.tsx`; `#tb-gpu` marks both
   GPU rows, GPU for guest GL and Vulkan), then System…
-  (`#tb-res-system`). One of the two popovers is open at a time.
+  (`#tb-res-system`).
+- Tailscale's panel (`TailscalePanel.tsx`, `#tb-ts-panel`, on the same
+  popover), opened by clicking `#tb-ts`: its mark, "Tailscale" and the
+  state as a pill (`#tb-ts-state`); what the state means, or once connected
+  a label/value grid (IPv4, IPv6, Name, Tailnet, Home relay, Peers, Login
+  server; a waiting login's link), values selectable and truncated, each
+  address, the name, the tailnet and the link with a copy button
+  (`#tb-ts-copy-<key>`: the panel stays, a check for a moment, announced);
+  the footer: Settings… (`#tb-ts-settings`), Log out… (`#tb-ts-logout`,
+  quiet red, asks first) while logged in, and the state's action as the
+  primary button (`#tb-ts-login`, `#tb-ts-ignore` and `#tb-ts-accept`, or
+  Set up Tailscale…). One of the three popovers is open at a time.
 - Resource widget (`Widget.tsx`, `#desk-res`), on the wallpaper in the
   workspace's top right corner, under the windows: a sparkline and a value
   per resource, hidden until its button (`#desk-res-toggle`) shows it (kept

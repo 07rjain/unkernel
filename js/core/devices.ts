@@ -24,11 +24,17 @@
 //                  the page's /data, openDataDisk())
 //   net    a NetStack over a backend: "direct" (Node: host sockets, the
 //          CLI's default) or "wisp" (a Wisp server; everywhere, with
-//          `routes` answered by fetch(), net-fetch.ts)
+//          `routes` answered by fetch(), net-fetch.ts), optionally with
+//          `tailscale`: a Tailscale node as a layer-3 tunnel beside the
+//          backend (tailscale/client.ts, imported only then, on the
+//          caller's thread: in worker mode the worker's NetStack passes the
+//          tunnel's packets to the owner, net-tunnel.ts RemoteTunnel)
 
 import { BaseDisk, CowDisk, F_RO, HttpBase, type BlockDevice, type CowDiskStats } from "./block.ts";
 import { BootError } from "./load.ts";
-import { NetStack, type NetBackend } from "./net.ts";
+import { NetStack, type NetBackend, type NetTunnel } from "./net.ts";
+import type { ControlState } from "./tailscale/control.ts";
+import type { TailscaleClient, TailscaleEvent } from "./tailscale/client.ts";
 import { fetchRoutes } from "./net-fetch.ts";
 import { wispBackend } from "./net-wisp.ts";
 
@@ -98,6 +104,43 @@ export interface NetSpec extends SpecCommon {
 	hostLoopback?: boolean;
 	mtu?: number;
 	mac?: string;
+	/**
+	 * Join a tailnet: the guest reaches its peers (100.64.0.0/10, and with
+	 * acceptRoutes their subnet routes) through a Tailscale node relayed over DERP, owning
+	 * the node's address on a tailscale0 (guestAddress; else 10.0.2.15 is
+	 * rewritten to it); everything else still goes to
+	 * `backend`. Events (state to save, login URL, status) go to
+	 * createKernel's `onTailscale`.
+	 */
+	tailscale?: TailscaleSpec;
+}
+
+/** A Tailscale node for the guest (NetSpec.tailscale; tailscale/client.ts TailscaleClientOptions). */
+export interface TailscaleSpec {
+	/** Coordination server, default https://controlplane.tailscale.com (headscale: its server_url). */
+	controlURL?: string;
+	/** Pre-auth key; without one, login is interactive (an "authurl" event). */
+	authKey?: string;
+	/** The node's host name, default "unkernel". */
+	hostname?: string;
+	/** The state of an earlier run ("state" events): the node's keys and registration. Keep it secret. */
+	state?: ControlState;
+	/** The control server's Noise key ("mkey:<hex>"): headscale serves GET /key without CORS, so a page must pass it. */
+	controlPublicKey?: string;
+	/** Register as an ephemeral node. */
+	ephemeral?: boolean;
+	/** ACL tags to request. */
+	tags?: string[];
+	/** Route the peers' subnet routes too (default false, as tailscaled's --accept-routes). */
+	acceptRoutes?: boolean;
+	/**
+	 * Give the guest the node's IPv4 address (default true): a dummy
+	 * `tailscale0` with it and routes for the tailnet (from the host,
+	 * through kwtty; tailscale/guest.ts), after which its packets pass
+	 * unrewritten. false, a guest without kwtty or `ip`, or a failed setup:
+	 * NetStack rewrites 10.0.2.15 to it instead.
+	 */
+	guestAddress?: boolean;
 }
 
 export type NetBackendSpec = NetSpec["backend"];
@@ -191,21 +234,41 @@ export async function buildDisks(items: ReadonlyArray<BlockDevice | DiskSpec>, r
 	return { disks, skipped };
 }
 
-/** Build the network device of a spec. */
-export function buildNet(spec: NetSpec, registry: DeviceRegistry | undefined, ctx: Omit<DeviceContext, "index">): NetStack | undefined {
+/** Build the network device of a spec; `tunnel` is the spec's `tailscale` (or a worker's RemoteTunnel), built by the caller. */
+export function buildNet(spec: NetSpec, registry: DeviceRegistry | undefined, ctx: Omit<DeviceContext, "index">, tunnel?: NetTunnel): NetStack | undefined {
 	checkVersion(spec, "net");
 	const make = registry?.backends[spec.backend.kind] as ((s: NetBackendSpec, c: DeviceContext) => NetBackend) | undefined;
 	try {
 		if (!make) throw new BootError("support", `network backend "${spec.backend.kind}" is not available on this platform`);
+		if (spec.tailscale && !tunnel) throw new BootError("support", "net.tailscale: this platform cannot load the Tailscale client (Platform.tailscale)");
 		const inner = make(spec.backend, { ...ctx, index: 0 });
 		const routes = spec.backend.kind === "wisp" ? spec.backend.routes : undefined;
 		const backend = routes && Object.keys(routes).length ? fetchRoutes(inner, routes, { log: ctx.log }) : inner;
-		return new NetStack({ backend, hostLoopback: spec.hostLoopback, mtu: spec.mtu, mac: spec.mac, log: ctx.log });
+		return new NetStack({ backend, tunnel, hostLoopback: spec.hostLoopback, mtu: spec.mtu, mac: spec.mac, log: ctx.log });
 	} catch (e) {
 		if (!spec.optional) throw e;
 		ctx.log(`[host] network left out: ${(e as Error)?.message ?? e}`);
 		return undefined;
 	}
+}
+
+/**
+ * The node of a `net.tailscale` spec, its module imported now by `load`
+ * (Platform.tailscale: the entries' tailscale-load.ts; nothing else
+ * imports the client), started, with its events going to `onEvent`. It
+ * runs on the caller's thread in both modes (worker-host.ts bridges it to
+ * the worker's NetStack).
+ */
+export async function startTailscale(load: (() => Promise<typeof import("./tailscale/client.ts")>) | undefined, spec: TailscaleSpec,
+	onEvent: ((e: TailscaleEvent) => void) | undefined, log: (msg: string) => void): Promise<TailscaleClient> {
+	if (!load) throw new BootError("support", "net.tailscale: this platform cannot load the Tailscale client");
+	let mod: typeof import("./tailscale/client.ts");
+	try {
+		mod = await load();
+	} catch (e) {
+		throw new BootError("download", `net.tailscale: loading the Tailscale client: ${(e as Error)?.message ?? e}`, { cause: e });
+	}
+	return mod.tailscaleFromSpec(spec, { onEvent, log });
 }
 
 /**

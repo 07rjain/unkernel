@@ -26,8 +26,9 @@ import { prepareVa, startVa, type VaHost, type VaOption } from "./va.ts";
 import { inlineGpuLink, VirglGpuBackend } from "./gl-gpu.ts";
 import { Kernel, bundledBoot, moduleIsMemory64, type ExitResult, type KernelStats, type MemoryStage, type NetDevice } from "./kernel.ts";
 import { BootError, loadBytes, loadKernelModule, type BytesSource, type DownloadProgress, type KernelSource } from "./load.ts";
-import { NetStack, type NetBackend, type NetStats } from "./net.ts";
-import { buildDisks, buildNet, isNetSpec, type DeviceRegistry, type DiskSpec, type NetSpec, type SkippedDisk } from "./devices.ts";
+import { NetStack, type NetBackend, type NetStats, type NetTunnel } from "./net.ts";
+import type { TailscaleClient, TailscaleEvent } from "./tailscale/client.ts";
+import { buildDisks, buildNet, isNetSpec, startTailscale, type DeviceRegistry, type DiskSpec, type NetSpec, type SkippedDisk } from "./devices.ts";
 import { openDistro, type DistroInfo, type DistroSource } from "./distro.ts";
 import { ConsoleOutput } from "./output.ts";
 import { snapshotCpuMismatch, type KernelSnapshot, type SnapshotOptions } from "./snapshot.ts";
@@ -130,9 +131,18 @@ export interface CreateKernelOptions {
 	 * NetDevice, or a spec ({ kind: "net", backend: { kind: "direct" } } on
 	 * Node, or { kind: "wisp", servers }). Default: none (the guest has no
 	 * eth0). The instance closes it (and its backend) when the kernel exits.
-	 * Worker mode takes a spec only.
+	 * Worker mode takes a spec only. A spec's `tailscale` joins a tailnet
+	 * (Tailscale's code loads only then; its events go to onTailscale).
 	 */
 	net?: NetDevice | NetBackend | NetSpec;
+	/**
+	 * Events of the `net.tailscale` node, on this thread in both modes:
+	 * "state" (save it and pass it as `tailscale.state` next time: the
+	 * node's keys), "authurl" (interactive login: open it), "status".
+	 */
+	onTailscale?: (event: TailscaleEvent) => void;
+	/** @internal A tunnel for a `net` spec (a kernel worker's RemoteTunnel, whose Tailscale node runs on the owner). */
+	netTunnel?: NetTunnel;
 	/** A disk built from a spec failed to save a flush (e.g. QuotaExceededError; the guest gets EIO for it). */
 	onDiskError?: (index: number, error: unknown) => void;
 	/**
@@ -404,6 +414,8 @@ export interface Platform {
 	glModule?: () => URL;
 	/** The guest Vulkan renderer (the `vk` option): its modules and the translator's wasm (kwvk-naga.wasm); web entry only. */
 	vk?: () => VkPlatform;
+	/** The Tailscale client (`net.tailscale`), imported on demand (tailscale-load.ts); the entries have it, the kernel workers not (it runs on the owner). */
+	tailscale?: () => Promise<typeof import("./tailscale/client.ts")>;
 }
 
 /**
@@ -557,6 +569,8 @@ export interface KernelHandle {
 	readonly vk: VkHost | undefined;
 	/** With the va option, where it could start: the VA-API decoder's host side (status, stats); on this thread in both modes. */
 	readonly va: VaHost | undefined;
+	/** With `net.tailscale`: the guest's Tailscale node (status(), resolve(), logout()); on this thread in both modes, closed at exit. */
+	readonly tailscale: TailscaleClient | undefined;
 }
 
 function isBackend(n: NetDevice | NetBackend): n is NetBackend {
@@ -590,6 +604,7 @@ export class KernelInstance implements KernelHandle {
 	#gl: GlHost | undefined;
 	#vk: VkHost | undefined;
 	#va: VaHost | undefined;
+	#tailscale: TailscaleClient | undefined;
 
 	/** @internal Use createKernel(). */
 	constructor(kernel: Kernel, module: WebAssembly.Module, cmdline: string, net: NetDevice | undefined, compileMs: number) {
@@ -609,6 +624,7 @@ export class KernelInstance implements KernelHandle {
 			this.#vsock?.shutdown();
 			this.#shm?.shutdown();
 			this.#closeNet();
+			void this.#tailscale?.close();
 			this.#out.close();
 			void this.#closeDisks();
 			return res;
@@ -661,6 +677,17 @@ export class KernelInstance implements KernelHandle {
 	/** With the gl option: the GL renderer's host side (gl.ts), or undefined. */
 	get gl(): GlHost | undefined {
 		return this.#gl;
+	}
+
+	/** @internal The node of `net.tailscale`, closed at exit. */
+	attachTailscale(ts: TailscaleClient | undefined): void {
+		this.#tailscale = ts;
+		if (ts && this.kernel.result) void ts.close();
+	}
+
+	/** With `net.tailscale`: the guest's Tailscale node, or undefined. */
+	get tailscale(): TailscaleClient | undefined {
+		return this.#tailscale;
 	}
 
 	/** @internal createKernel's `vk`, once the kernel runs. */
@@ -878,7 +905,7 @@ export class KernelInstance implements KernelHandle {
 			jitCpus: k.cpus > 1 ? k.jitStatsPerCpu() : undefined,
 			kwemu: k.jit.kwemuStats(),
 			kwemuCpus: k.cpus > 1 ? k.kwemuStatsPerCpu() : undefined,
-			net: this.net instanceof NetStack ? { ...this.net.stats } : undefined,
+			net: this.net instanceof NetStack ? { ...this.net.stats, ...(this.net.stats.tunnel && { tunnel: { ...this.net.stats.tunnel } }) } : undefined,
 			display: k.display.enabled ? { ...k.display.stats } : undefined,
 			evdev: k.evdev.enabled ? { ...k.evdev.stats } : undefined,
 			sound: k.sound.enabled ? { ...k.sound.stats } : undefined,
@@ -1043,8 +1070,16 @@ export async function createKernelOn(platform: Platform, opts: CreateKernelOptio
 	const cmdline = opts.cmdline ?? (initrdBytes === undefined && bundled.initrd && bundled.cmdline ? bundled.cmdline
 		: disks.length && !initrd ? "console=hvc0 root=/dev/wda rw" : "console=hvc0 rdinit=/init");
 
-	const net = !opts.net ? undefined : isNetSpec(opts.net) ? buildNet(opts.net, platform.devices, devCtx)
-		: isBackend(opts.net) ? new NetStack({ backend: opts.net, log: opts.log }) : opts.net;
+	let tailscale: TailscaleClient | undefined;
+	let net: NetDevice | undefined;
+	try {
+		if (isNetSpec(opts.net) && opts.net.tailscale && !opts.netTunnel) tailscale = await startTailscale(platform.tailscale, opts.net.tailscale, opts.onTailscale, log);
+		net = !opts.net ? undefined : isNetSpec(opts.net) ? buildNet(opts.net, platform.devices, devCtx, opts.netTunnel ?? tailscale)
+			: isBackend(opts.net) ? new NetStack({ backend: opts.net, log: opts.log }) : opts.net;
+	} catch (e) {
+		void tailscale?.close();
+		throw e;
+	}
 
 	let kernelRef: Kernel | undefined;
 	const vsock = vopt && !raw ? new VsockHost({
@@ -1056,46 +1091,54 @@ export async function createKernelOn(platform: Platform, opts: CreateKernelOptio
 	let instance: KernelInstance | undefined;
 	let started!: () => void;
 	const startedP = new Promise<void>((r) => (started = r));
-	const kernel = new Kernel({
-		module, initrd, cmdline, disks, net,
-		memoryMiB: opts.memoryMiB ?? platform.defaultMemoryMiB?.() ?? 2048,
-		memoryFallbackMiB: opts.memoryFallbackMiB ?? platform.defaultMemoryFallbackMiB,
-		memory64: opts.memory64,
-		jit: opts.jit,
-		cpus: opts.cpus,
-		spawnCpu: platform.spawnCpu,
-		whyNoCpus: platform.whyNoCpus,
-		consoleRing: opts.consoleRing,
-		flushOutput: opts.flushOutput,
-		profile: opts.profile === true ? {} : opts.profile || undefined,
-		spawnSampler: platform.spawnSampler,
-		restore: opts.restore,
-		display: opts.display ?? (opts.gpu ? true : undefined),
-		onDisplay: opts.onDisplay,
-		onInput: opts.onInput,
-		sound: opts.sound,
-		gpu: !!opts.gpu,
-		gpuBackend: opts.gpuBackend ?? (glPrep?.gpu && new VirglGpuBackend(inlineGpuLink(glPrep.gpu), log)),
-		vsock: !!vopt,
-		onVsockPacket: raw ? raw.onPacket : vsock && ((pkt) => vsock.receive(pkt)),
-		onVsockInit: raw ? raw.onInit : vsock && ((cid, rxMax) => vsock.deviceReady(cid, rxMax)),
-		shm: !!opts.shm,
-		log: opts.log,
-		write: (bytes) => {
-			opts.onOutput?.(bytes);
-			instance?.emit(bytes);
-		},
-		onStage: (stage, detail) => {
-			if (stage === "memory") progress({ stage, ...(detail as MemoryStage) });
-			else if (stage === "instantiate") progress({ stage });
-			else if (stage === "start") {
-				progress({ stage, cmdline });
-				started();
-			}
-		},
-	});
-	kernelRef = kernel;
-	instance = new KernelInstance(kernel, module, cmdline, net, compileMs);
+	let kernel!: Kernel;
+	// From here a failure ends the Tailscale node too: before the instance exists through this catch, after it through its exit.
+	try {
+		kernel = new Kernel({
+			module, initrd, cmdline, disks, net,
+			memoryMiB: opts.memoryMiB ?? platform.defaultMemoryMiB?.() ?? 2048,
+			memoryFallbackMiB: opts.memoryFallbackMiB ?? platform.defaultMemoryFallbackMiB,
+			memory64: opts.memory64,
+			jit: opts.jit,
+			cpus: opts.cpus,
+			spawnCpu: platform.spawnCpu,
+			whyNoCpus: platform.whyNoCpus,
+			consoleRing: opts.consoleRing,
+			flushOutput: opts.flushOutput,
+			profile: opts.profile === true ? {} : opts.profile || undefined,
+			spawnSampler: platform.spawnSampler,
+			restore: opts.restore,
+			display: opts.display ?? (opts.gpu ? true : undefined),
+			onDisplay: opts.onDisplay,
+			onInput: opts.onInput,
+			sound: opts.sound,
+			gpu: !!opts.gpu,
+			gpuBackend: opts.gpuBackend ?? (glPrep?.gpu && new VirglGpuBackend(inlineGpuLink(glPrep.gpu), log)),
+			vsock: !!vopt,
+			onVsockPacket: raw ? raw.onPacket : vsock && ((pkt) => vsock.receive(pkt)),
+			onVsockInit: raw ? raw.onInit : vsock && ((cid, rxMax) => vsock.deviceReady(cid, rxMax)),
+			shm: !!opts.shm,
+			log: opts.log,
+			write: (bytes) => {
+				opts.onOutput?.(bytes);
+				instance?.emit(bytes);
+			},
+			onStage: (stage, detail) => {
+				if (stage === "memory") progress({ stage, ...(detail as MemoryStage) });
+				else if (stage === "instantiate") progress({ stage });
+				else if (stage === "start") {
+					progress({ stage, cmdline });
+					started();
+				}
+			},
+		});
+		kernelRef = kernel;
+		instance = new KernelInstance(kernel, module, cmdline, net, compileMs);
+	} catch (e) {
+		void tailscale?.close();
+		throw e;
+	}
+	instance.attachTailscale(tailscale);
 	if (vsock) instance.attachVsock(vsock);
 	instance.skippedDisks = skipped;
 	instance.distro = distro?.disk.info;
@@ -1124,6 +1167,10 @@ export async function createKernelOn(platform: Platform, opts: CreateKernelOptio
 	if (opts.restore) kernel.gpu?.displayChanged(true);
 	instance.startMounts(rest);
 	instance.startCommands(commands);
+	// The tailnet address in the guest (tailscale0), unless net.tailscale.guestAddress is false or there is no kwtty to set it up.
+	const tsSpec = isNetSpec(opts.net) ? opts.net.tailscale : undefined;
+	if (tailscale && vsock && tsSpec?.guestAddress !== false)
+		tailscale.attachGuest((script, sig) => instance.exec("sh", ["-c", script], { signal: sig }) as Promise<{ exitCode: number | null; stdout: string; stderr: string }>);
 	instance.attachGl(startGl(glPrep, vsock, log));
 	instance.attachVk(startVk(vkPrep, vsock, log));
 	instance.attachVa(startVa(vaPrep, vsock, log, glPrep?.gpu));

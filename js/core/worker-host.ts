@@ -13,7 +13,8 @@
 // The platform starts the worker (Platform.spawnWorker: node/worker.ts,
 // web/worker.ts).
 
-import { isDiskSpec, isNetSpec, type DiskSpec, type DiskState, type NetSpec, type SkippedDisk } from "./devices.ts";
+import { isDiskSpec, isNetSpec, startTailscale, type DiskSpec, type DiskState, type NetSpec, type SkippedDisk } from "./devices.ts";
+import type { TailscaleClient } from "./tailscale/client.ts";
 import { distroSpecOf, readOnlySpec, type DistroInfo } from "./distro.ts";
 import type { DisplayFrame, DisplayMode, DisplayOption, DisplaySize } from "./display.ts";
 import type { Evdev, InputState } from "./input.ts";
@@ -221,6 +222,8 @@ export class WorkerKernel implements KernelHandle {
 	#gl: GlHost | undefined;
 	#vk: VkHost | undefined;
 	#va: VaHost | undefined;
+	#tailscale: TailscaleClient | undefined;
+	#tunnelOut: Uint8Array[] = [];
 	#gpu: GpuRenderer | undefined;
 	#shm: ShmClient | undefined;
 	#shmCalls = new Map<number, { resolve: (v: ShmCallResult) => void; reject: (e: Error) => void }>();
@@ -432,6 +435,12 @@ export class WorkerKernel implements KernelHandle {
 		case "vsock-ready":
 			this.#vsock?.deviceReady(m.guestCid, m.rxMax);
 			break;
+		case "tunnel":
+			if (this.#tailscale) for (const p of m.packets) this.#tailscale.sendPacket(p);
+			break;
+		case "tunnel-reset":
+			this.#tailscale?.guestReset();
+			break;
 		case "gpu": {
 			const gpu = this.#gpu;
 			if (!gpu) break;
@@ -514,6 +523,47 @@ export class WorkerKernel implements KernelHandle {
 		}
 	}
 
+	/**
+	 * @internal The node of `net.tailscale`, after the boot message: its
+	 * packets for the guest go to the worker's RemoteTunnel per microtask
+	 * (copied and transferred; taken at the kernel's next yield, as vsock's
+	 * without the shared transport), and its routes and names whenever they
+	 * change. Closed at exit.
+	 */
+	attachTailscale(ts: TailscaleClient, guest: boolean): void {
+		this.#tailscale = ts;
+		if (this.#result) {
+			void ts.close();
+			return;
+		}
+		// The tailnet address in the guest: scripts through kwtty from here; the worker hears the mode in "tunnel-config".
+		if (guest && this.#vsock) ts.attachGuest((script, signal) => this.exec("sh", ["-c", script], { signal }) as Promise<{ exitCode: number | null; stdout: string; stderr: string }>);
+		const post = (m: ToWorker, transfer?: ArrayBuffer[]) => { if (!this.#result) this.#endpoint.post(m, transfer); };
+		const flush = () => {
+			const packets = this.#tunnelOut;
+			this.#tunnelOut = [];
+			if (packets.length) post({ t: "tunnel", packets }, packets.map((p) => p.buffer as ArrayBuffer));
+		};
+		ts.onPacket = (ip) => {
+			if (this.#tunnelOut.push(ip.slice()) === 1) queueMicrotask(flush);
+		};
+		let last = "";
+		const config = () => {
+			const c = ts.tunnelConfig();
+			const json = JSON.stringify(c);
+			if (json === last) return;
+			last = json;
+			post({ t: "tunnel-config", config: c });
+		};
+		ts.on("status", config);
+		config();
+	}
+
+	/** With `net.tailscale`: the guest's Tailscale node, on this thread as inline. */
+	get tailscale(): TailscaleClient | undefined {
+		return this.#tailscale;
+	}
+
 	/** @internal Loading the kernel failed before the boot message was sent: end the worker. */
 	abandon(reason: string): void {
 		this.started.catch(() => {});
@@ -549,6 +599,7 @@ export class WorkerKernel implements KernelHandle {
 		this.#gl?.shutdown();
 		this.#vk?.shutdown();
 		this.#va?.shutdown();
+		void this.#tailscale?.close();
 		this.#commands.shutdown();
 		this.#mounts.shutdown();
 		this.#vsock?.shutdown();
@@ -1008,6 +1059,7 @@ export async function createKernelInWorker(platform: Platform, opts: CreateKerne
 		console: consoleRing, gpu,
 	});
 	let spec: WorkerBootSpec, transfer: ArrayBuffer[];
+	let tailscale: TailscaleClient | undefined;
 	try {
 		let kernel: WorkerSource | WebAssembly.Module, kernelTransfer: ArrayBuffer[] = [], compileMs: number | undefined;
 		if (compileHere) {
@@ -1027,8 +1079,15 @@ export async function createKernelInWorker(platform: Platform, opts: CreateKerne
 			: toWorkerDisks([typeof opts.distro === "string" || opts.distro instanceof URL
 				? distroSpecOf(opts.distro, platform.distroSpec) : readOnlySpec(opts.distro as DiskSpec)], platform)[0][0];
 		const [restore, restoreTransfer] = toWorkerRestore(opts.restore, !!opts.transferRestore);
+		// net.tailscale: the node runs here; the worker's NetStack passes its packets (attachTailscale()).
+		let net = opts.net as NetSpec | undefined;
+		if (net?.tailscale) {
+			tailscale = await startTailscale(platform.tailscale, net.tailscale, opts.onTailscale, log);
+			net = { ...net };
+			delete net.tailscale;
+		}
 		spec = {
-			kernel, initrd, disks, distro, net: opts.net as NetSpec | undefined,
+			kernel, initrd, disks, distro, net, netTunnel: tailscale?.tunnelConfig(),
 			cmdline: opts.cmdline,
 			memoryMiB: opts.memoryMiB ?? platform.defaultMemoryMiB?.() ?? 2048,
 			memoryFallbackMiB: opts.memoryFallbackMiB ?? platform.defaultMemoryFallbackMiB,
@@ -1050,6 +1109,7 @@ export async function createKernelInWorker(platform: Platform, opts: CreateKerne
 		};
 		transfer = [...kernelTransfer, ...initrdTransfer, ...diskTransfer, ...restoreTransfer];
 	} catch (e) {
+		void tailscale?.close();
 		vm.abandon((e as Error)?.message ?? String(e));
 		throw e;
 	}
@@ -1064,6 +1124,7 @@ export async function createKernelInWorker(platform: Platform, opts: CreateKerne
 		// An engine that cannot post a WebAssembly.Module to a worker: let the worker load the kernel.
 		const retry = compileHere && (typeof src === "string" || src instanceof URL || src instanceof ArrayBuffer || ArrayBuffer.isView(src));
 		if (!retry) {
+			void tailscale?.close();
 			vm.abandon((e as Error)?.message ?? String(e));
 			throw new BootError("support", `cannot send the kernel to the worker: ${(e as Error)?.message ?? e}`, { cause: e });
 		}
@@ -1072,10 +1133,12 @@ export async function createKernelInWorker(platform: Platform, opts: CreateKerne
 			const [kernel, kernelTransfer] = await toWorkerSource(src, platform, "kernel", progress, signal);
 			endpoint.post({ t: "boot", spec: { ...spec, kernel, compileMs: undefined } }, [...transfer, ...kernelTransfer]);
 		} catch (e2) {
+			void tailscale?.close();
 			vm.abandon((e2 as Error)?.message ?? String(e2));
 			throw e2;
 		}
 	}
+	if (tailscale) vm.attachTailscale(tailscale, (opts.net as NetSpec).tailscale?.guestAddress !== false);
 	await vm.started;
 	return vm;
 }

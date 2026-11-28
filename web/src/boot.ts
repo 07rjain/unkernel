@@ -22,6 +22,9 @@
 // prefetch) runs only on Alpine. A machine the user has used is suspended by
 // itself when the tab stays hidden (?autosuspend=, phones by default) and
 // resumed when it is shown, and closing the page asks first (autosuspend.ts).
+// With the Tailscale option (?tailscale=1) the network is a spec with the
+// node (tailscale.ts) in both modes; a node that cannot start leaves the boot
+// with the Wisp network only.
 import "@wterm/dom/src/terminal.css";
 import { WTerm } from "@wterm/dom";
 import { prefetchApkIndexes } from "./apk.ts";
@@ -45,6 +48,7 @@ import { dropLegacyScope } from "./sw.ts";
 import { clearResumeRequest, setResumeRequest, takeResumeRequest } from "./ui.ts";
 import { createTerminals, ctrlCInterrupts, pasteText, setTermFont, termText, TERM_OPTIONS } from "./wterms.ts";
 import { attachWayland, waylandApi } from "./wayland.ts";
+import { attachTailscale, onTailscaleEvent, tailscaleCheck, tailscaleSpec } from "./tailscale.ts";
 import {
 	BootError, ConsoleRouter, KernelInstance, SnapshotCommitError, WorkerKernel, bundledBoot, createAudioOut, createKernel, loadKernelModule, openDistroDisk, serveWasiPrograms, snapshotDiskMismatch,
 	type BlockDevice, type DistroDisk, type BootProgress, type DiskSpec, type DiskState, type DownloadProgress, type Kernel, type KernelHandle, type KernelSnapshot, type SnapshotHoldDecision,
@@ -1494,6 +1498,9 @@ export function start(): void {
 		};
 		// Several CPUs: the SMP kernel, once a suspended session was offered (below).
 		let loading = smp ? null : load(kernelUrl);
+		// Tailscale: its module loads while the kernel downloads (null: off, blocked, or it did not load).
+		if (cfg.tailscaleWhy) ui.hostLog(`[host] tailscale: off this boot: ${cfg.tailscaleWhy}`);
+		const tailscaleLoading = tailscaleSpec(cfg, (m) => { console.log(m); ui.hostLog(m); });
 		// The image to boot (worker mode: the worker opens it from its URL).
 		if (cfg.distroWhy) {
 			warn(cfg.distroWhy);
@@ -1589,6 +1596,8 @@ export function start(): void {
 		// the SDK's strict HttpBase refuses a changed one) is an I/O error in the guest: say so.
 		let distroReadFailed = false;
 		const log = (m: string) => {
+			// The Tailscale login link is the user's to open, never in a log (Copy diagnostics): whoever opens it adds the node to their tailnet.
+			if (m.startsWith("[tailscale] log in at ")) m = "[tailscale] log in: the link is in Settings, Network";
 			console.log(m);
 			ui.hostLog(m);
 			if (distro && !distroReadFailed && /^\[host\] block: wda op 0 /.test(m)) {
@@ -1646,7 +1655,12 @@ export function start(): void {
 			display: cfg.display ? display.size : false, onDisplay: display.onDisplay, onInput: display.onInput,
 			sound: cfg.sound ? createAudioOut({ log }) : false, // Web Audio (js/web/audio.ts), ?sound=0
 			vsock: true, // the terminals (wterms.ts: kwtty sessions)
+			onTailscale: onTailscaleEvent, // the node's state (saved), login link and status (tailscale.ts)
 		};
+		// The network: Wisp (net.ts), as a spec in worker mode or with the Tailscale node (which runs on
+		// this thread in both modes; the SDK bridges its packets to the worker), else a NetStack here.
+		const tailscale = cfg.net ? await tailscaleLoading : null;
+		const netSpec = () => browserNetSpec({ enabled: cfg.net, servers: cfg.wisp, routes: cfg.routes, tailscale: tailscale ?? undefined });
 		// Guest GL on this thread's WebGL2 (Debian, on by default; showGl()), read when the kernel is
 		// made: a resumed session keeps its own (adoptSessionGl()). The renderer loads on the guest's
 		// first GL use (?glload=eager: before the boot); with it virtio-gpu, the guest's /dev/dri, 3D on
@@ -1684,7 +1698,7 @@ export function start(): void {
 					shared: cfg.shared ? undefined : false, // shared memory where the page is cross-origin isolated (?shared=0: never)
 					disks: dataDisks as DiskSpec[], onDiskError: (_i, e) => saveError(e),
 					distro: distro?.url, // a spec the page makes (relative to the page); the worker opens it
-					net: browserNetSpec({ enabled: cfg.net, servers: cfg.wisp, routes: cfg.routes }), // Wisp, in the worker (net.ts)
+					net: netSpec(), // Wisp, in the worker (net.ts)
 					restore, transferRestore: true, // the snapshot is read for this boot only
 				});
 				return cfg.worker
@@ -1695,7 +1709,7 @@ export function start(): void {
 					})
 					: createKernel({
 						...common, ...glDevices(), kernel: module, disks: dataDisks as BlockDevice[], restore, distro: distroDisk ?? undefined,
-						net: browserNet({ enabled: cfg.net, servers: cfg.wisp, routes: cfg.routes, log }), // Wisp (net.ts)
+						net: tailscale ? netSpec() : browserNet({ enabled: cfg.net, servers: cfg.wisp, routes: cfg.routes, log }), // Wisp (net.ts)
 					});
 			};
 			if (resume) {
@@ -1754,6 +1768,19 @@ export function start(): void {
 		void vm.exited.then(() => { vmExited = true; wasi?.close(); });
 		g.vm = vm;
 		KW.vm = vm;
+		// The Tailscale node's status (Settings, Network) and its Environment row, from its events.
+		attachTailscale(vm, cfg);
+		if (cfg.tailscaleParam) {
+			let shown = "";
+			const row = () => {
+				const c = tailscaleCheck(ui$().get().tailscale);
+				if (c.r + c.value + c.note === shown) return;
+				shown = c.r + c.value + c.note;
+				ui.check("tailscale", "Tailscale", c.r, c.value, c.note);
+			};
+			row();
+			ui$().subscribe(row);
+		}
 		// The guest preview (preview.ts) relays /vm/<id>/<port>/ to vm.fetch().
 		attachPreview(vm);
 		// Wayland apps (wayland.ts): wland's relay connects to vsock port 1023 when the guest's first Wayland app starts.

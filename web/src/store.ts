@@ -7,6 +7,7 @@
 // terminals' state is termtabs.ts's, the windows' wm.ts's.
 import { useSyncExternalStore } from "react";
 import type { KWError } from "./kw.ts";
+import type { TailscaleState } from "./sdk.ts";
 
 export type State = "checking" | "loading" | "booting" | "running" | "halted" | "error";
 export type CheckResult = "pass" | "fail" | "warn" | "info";
@@ -178,6 +179,37 @@ export interface UiState {
 	launcher: boolean;
 	/** The Options as chosen (components/Options.tsx), read by nextSettings(). */
 	options: Options;
+	/** The guest's Tailscale node (tailscale.ts), shown in Settings, Network. */
+	tailscale: TailscaleView;
+}
+
+/**
+ * The Tailscale node as Settings shows it (tailscale.ts, from the client's
+ * status events). `state`: "off" (not this load), "blocked" (the option is
+ * on but config.ts tailscaleWhy says why not), "ask" (the page's URL asks to
+ * turn it on or change its server: off this boot until the user accepts,
+ * `askServer`), "loading" (its module loads
+ * or the kernel is being made), "failed" (it did not start: `error`), or the
+ * client's own state ("needs-login" with `authURL`, "running"...).
+ */
+export interface TailscaleView {
+	state: "off" | "blocked" | "ask" | "loading" | "failed" | TailscaleState;
+	/** With "ask": the login server the URL names. */
+	askServer?: string;
+	/** The interactive login's URL, while it waits for the user. */
+	authURL?: string;
+	/** The node's MagicDNS name, its addresses (IPv4 first), its home DERP region's name and the peers (online ones). */
+	name: string;
+	addresses: string[];
+	relay: string;
+	peers: number;
+	online: number;
+	/** The login server's name (Tailscale, or the host of ?tsserver=). */
+	server: string;
+	/** Why it is blocked or failed, or the last error control or DERP reported. */
+	error?: string;
+	/** A node identity is saved in this browser for this load's login server (tailscale.ts). */
+	saved: boolean;
 }
 
 export interface Options {
@@ -206,6 +238,13 @@ export interface Options {
 	gl: "on" | "off";
 	/** Guest Vulkan (?vk=), Debian only; on by default where WebGPU is. */
 	vk: "on" | "off";
+	/** Tailscale (?tailscale=1), off by default; its login server, that server's key and the node's host name (?tsserver=, ?tsserverkey=, ?tshost=). */
+	tailscale: "on" | "off";
+	tsserver: string;
+	tsserverkey: string;
+	tshost: string;
+	/** A new Tailscale auth key typed in Settings ("": keep the saved one, if any). Not a setting: Reboot saves it in localStorage (tailscale.ts), never in the URL. */
+	tsauthkey: string;
 }
 
 type Listener = () => void;

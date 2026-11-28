@@ -11,7 +11,12 @@ export type { BlockDevice, BlockStats, CowDiskOptions, CowDiskStats, DiskBase, D
 export { KWSPARSE_MAGIC, decodeKwsparse, encodeKwsparse, gunzipIfNeeded, gzipBlob, isZeroBlock, kwsparseHeader, readKwsparse } from "./kwsparse.ts";
 export type { KwsparseImage } from "./kwsparse.ts";
 export { NetStack, ip4, ip4str } from "./net.ts";
-export type { NetBackend, NetConnection, NetConnectionEvents, NetStackOptions, NetStats } from "./net.ts";
+export type { NetBackend, NetConnection, NetConnectionEvents, NetStackOptions, NetStats, NetTunnel } from "./net.ts";
+export { RemoteTunnel, TUNNEL_MTU } from "./net-tunnel.ts";
+export type { NetTunnelConfig, NetTunnelStats } from "./net-tunnel.ts";
+// Tailscale: types only here; the client is imported on demand (its own chunk).
+export { createTailscaleClient, loadTailscale } from "./tailscale-load.ts";
+export type { ControlState as TailscaleControlState, TailscaleClient, TailscaleClientOptions, TailscaleEvent, TailscalePeerStatus, TailscaleRegionStatus, TailscaleState, TailscaleStats, TailscaleStatus } from "./tailscale/client.ts";
 export { wispBackend } from "./net-wisp.ts";
 export type { WispBackend, WispBackendOptions } from "./net-wisp.ts";
 export { fetchRoutes } from "./net-fetch.ts";
@@ -69,4 +74,4 @@ export type { WasiExecOptions, WasiExecServer, WasiExecStats } from "./wasi-exec
 export { DistroDisk, probeDistro } from "./distro.ts";
 export type { DistroIndex, DistroIndexEntry, DistroInfo, DistroSource } from "./distro.ts";
 export { DEVICE_SPEC_VERSION, isDiskSpec, isNetSpec } from "./devices.ts";
-export type { DataDiskSpec, DiskSpec, DiskState, FileDiskSpec, HttpDiskSpec, NetBackendSpec, NetSpec, SkippedDisk } from "./devices.ts";
+export type { DataDiskSpec, DiskSpec, DiskState, FileDiskSpec, HttpDiskSpec, NetBackendSpec, NetSpec, SkippedDisk, TailscaleSpec } from "./devices.ts";

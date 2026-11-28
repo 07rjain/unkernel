@@ -288,7 +288,8 @@ well behind native.
 - No IPv6, no ICMP beyond the gateway, no UDP on the page beyond DHCP and
   DNS (its Wisp server carries none), no inbound network connections
   ([`vm.connect()`, `vm.fetch()`](#talk-over-vsock) and `--forward` reach
-  guest servers over vsock instead).
+  guest servers over vsock instead), except with tailnet peers when the
+  network spec has `tailscale` (`--tailscale-authkey`).
 - Over `wispBackend()`, a guest's half-close (`shutdown(SHUT_WR)`) does
   not reach the server, so a client that waits for the server to see
   end of file before it answers hangs (`echo hi | nc HOST PORT` against

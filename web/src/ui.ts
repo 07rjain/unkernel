@@ -14,6 +14,7 @@ import { store } from "./prefs.ts";
 import { initStore, isRunning, isUp, phase, type Ask, type PadLayout, type CheckResult, type Options, type Phase, type State, type SuspendStep, type UiState } from "./store.ts";
 import { openSection, showSystem } from "./sysapps.ts";
 import { capitalize, fmtMiB, fmtT } from "./format.ts";
+import { initialView, rebootTailscale } from "./tailscale.ts";
 
 export type { CheckResult, State } from "./store.ts";
 export type StageState = "pending" | "active" | "done" | "fail" | "skip";
@@ -149,6 +150,11 @@ export function createUi(cfg: Config) {
 		askleave: cfg.askLeave ? "on" : "off",
 		gl: cfg.glParam ? "on" : "off",
 		vk: cfg.vkParam ? "on" : "off",
+		tailscale: cfg.tailscaleParam ? "on" : "off",
+		tsserver: cfg.tsServer,
+		tsserverkey: cfg.tsServerKey,
+		tshost: cfg.tsHost,
+		tsauthkey: "", // never shown: a saved one stays (tailscale.ts)
 	};
 	// Where the root's changes live on the data disk: per distro (guest/base/initramfs/init).
 	const upperDir = `/data/distros/${cfg.guest}/upper`;
@@ -173,6 +179,7 @@ export function createUi(cfg: Config) {
 		wayland: { available: false, attached: false, windows: [] },
 		launcher: false,
 		options,
+		tailscale: initialView(cfg),
 	} satisfies UiState);
 
 	// ---- the tab's title ---------------------------------------------------
@@ -616,12 +623,17 @@ export function createUi(cfg: Config) {
 		set("gl", (o.gl === "on") === glDefault(o.display !== "off") ? null : o.gl === "on" ? "1" : "0");
 		// Guest Vulkan: saved only when off (on by default).
 		set("vk", o.vk === "off" ? "0" : null);
+		// Tailscale: off by default; its fields are kept while it is off. The auth key is no setting (reboot()).
+		set("tailscale", o.tailscale === "on" ? "1" : null);
+		set("tsserver", o.tsserver.trim().replace(/\/+$/, "") || null);
+		set("tsserverkey", o.tsserverkey.trim() || null);
+		set("tshost", o.tshost.trim() || null);
 		return Object.fromEntries([...p].sort(([a], [b]) => a.localeCompare(b)));
 	}
 	/** The options differ from the settings this load booted with (the Reboot button says so). */
 	function optionsChanged(): boolean {
 		const sorted = (s: Record<string, string>) => JSON.stringify(Object.entries(s).sort(([a], [b]) => a.localeCompare(b)));
-		return sorted(nextSettings()) !== sorted(cfg.settings);
+		return sorted(nextSettings()) !== sorted(cfg.settings) || !!$.get().options.tsauthkey.trim();
 	}
 	let rebooting = false;
 	/** A data disk reset or import is running (dataAction); it ends in a reload. */
@@ -635,6 +647,10 @@ export function createUi(cfg: Config) {
 		// one load, and are saved with the rest now). Where localStorage refuses,
 		// the URL carries them instead.
 		const next = nextSettings();
+		// A Tailscale auth key typed in Settings: next to the settings, never in them or the URL, and only
+		// with Tailscale on, for the server chosen (a saved one goes when it is off or the server changes; tailscale.ts).
+		const o = $.get().options;
+		rebootTailscale({ on: o.tailscale === "on" && o.net !== "off", server: o.tsserver, authKey: o.tsauthkey.trim() });
 		const u = new URL(location.href);
 		for (const k of SETTING_NAMES) u.searchParams.delete(k);
 		if (!saveSettings(next)) for (const [k, v] of Object.entries(next)) u.searchParams.set(k, v);

@@ -32,6 +32,7 @@ import { createKernelOn, type InstanceStats, type KernelInstance, type Platform 
 import type { ExitResult } from "./kernel.ts";
 import { CowDisk, type BlockDevice } from "./block.ts";
 import { BootError } from "./load.ts";
+import { RemoteTunnel } from "./net-tunnel.ts";
 import type { DisplayMode, DisplaySize } from "./display.ts";
 import type { SoundChunk, SoundSink } from "./sound.ts";
 import { SoundRingWriter } from "./sound-ring.ts";
@@ -130,6 +131,7 @@ function cloneableExit(res: ExitResult): WorkerExit {
 /** Serve one kernel over `port`, for as long as the worker lives. */
 export function serveKernel(port: WorkerPort, options: ServeKernelOptions = {}): void {
 	let instance: KernelInstance | undefined;
+	let tunnel: RemoteTunnel | undefined;
 	let booting = false;
 	const abort = new AbortController();
 	const post = (msg: FromWorker, transfer?: ArrayBuffer[]) => port.post(msg, transfer);
@@ -278,6 +280,9 @@ export function serveKernel(port: WorkerPort, options: ServeKernelOptions = {}):
 
 	const boot = async (spec: WorkerBootSpec) => {
 		let vm: KernelInstance;
+		// The tunnel of net.tailscale runs on the owner; its packets cross as messages.
+		if (spec.netTunnel) tunnel = new RemoteTunnel((packets) => post({ t: "tunnel", packets }, packets.map((p) => p.buffer as ArrayBuffer)), spec.netTunnel,
+			() => post({ t: "tunnel-reset" }));
 		kinds = (spec.disks ?? []).map((d) => d.kind);
 		displaySize = spec.display ?? false;
 		if (spec.sound) sound = soundSink(spec.sound, post);
@@ -294,6 +299,7 @@ export function serveKernel(port: WorkerPort, options: ServeKernelOptions = {}):
 				disks: spec.disks,
 				distro: spec.distro,
 				net: spec.net,
+				netTunnel: tunnel,
 				onDiskError: (index, err) => {
 					const e = err as Error | undefined;
 					post({ t: "disk-error", index, error: { name: e?.name ?? "Error", message: e?.message ?? String(err), stack: e?.stack } });
@@ -552,6 +558,12 @@ export function serveKernel(port: WorkerPort, options: ServeKernelOptions = {}):
 		case "vsock":
 			if (instance) for (const p of msg.packets) instance.kernel.vsock.deliver(p);
 			shared?.vsockAck();
+			break;
+		case "tunnel":
+			tunnel?.deliver(msg.packets);
+			break;
+		case "tunnel-config":
+			tunnel?.configure(msg.config);
 			break;
 		case "shm": {
 			// Runs here, where the kernel's memory is: a read copies once and transfers the bytes.
