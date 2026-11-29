@@ -50,6 +50,7 @@ import { clearResumeRequest, setResumeRequest, takeResumeRequest } from "./ui.ts
 import { createTerminals, ctrlCInterrupts, pasteText, setTermFont, termText, TERM_OPTIONS } from "./wterms.ts";
 import { attachWayland, waylandApi } from "./wayland.ts";
 import { attachTailscale, onTailscaleEvent, tailscaleCheck, tailscaleSpec } from "./tailscale.ts";
+import { attachSerial } from "./serial.ts";
 import {
 	BootError, ConsoleRouter, KernelInstance, SnapshotCommitError, WorkerKernel, bundledBoot, createAudioIn, createAudioOut, createCamera, createKernel, loadKernelModule, openDistroDisk, serveWasiPrograms, snapshotDiskMismatch,
 	type BlockDevice, type DistroDisk, type BootProgress, type DiskSpec, type DiskState, type DownloadProgress, type Kernel, type KernelHandle, type KernelSnapshot, type SnapshotHoldDecision,
@@ -1686,6 +1687,8 @@ export function start(): void {
 			camera: cam ? createCamera({ log, colorSpace: cameraColour(), onColorSpace: (c) => store("camera-colour", JSON.stringify(c)) }) : false,
 			vsock: true, // the terminals (wterms.ts: kwtty sessions)
 			onTailscale: onTailscaleEvent, // the node's state (saved), login link and status (tailscale.ts)
+			// /dev/ttyACM0..3, for Web Serial ports attached later (serial.ts); nothing until a program opens one.
+			serial: true,
 		};
 		// The network: Wisp (net.ts), as a spec in worker mode or with the Tailscale node (which runs on
 		// this thread in both modes; the SDK bridges its packets to the worker), else a NetStack here.
@@ -1813,6 +1816,8 @@ export function start(): void {
 		}
 		// The guest preview (preview.ts) relays /vm/<id>/<port>/ to vm.fetch().
 		attachPreview(vm);
+		// Serial devices (serial.ts): the Web Serial ports allowed before, and Connect in Settings.
+		attachSerial(vm, (l) => ui.hostLog(l));
 		// Wayland apps (wayland.ts): wland's relay connects to vsock port 1023 when the guest's first Wayland app starts.
 		const stopWayland = attachWayland(vm, (l) => ui.hostLog(l));
 		KW.wayland = waylandApi;

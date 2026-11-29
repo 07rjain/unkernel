@@ -21,6 +21,8 @@ export { createCamera } from "../../js/web/camera.ts";
 export type { CameraColour } from "../../js/web/camera-encoder.ts";
 export { webCpuBlocker } from "../../js/web/cpu.ts";
 export { serveWasiPrograms } from "../../js/web/wasi.ts";
+export { WebSerialBackend, serialPortLabel, webSerial, webSerialBackend, webSerialBlocker } from "../../js/web/serial.ts";
+export type { WebSerialPort } from "../../js/web/serial.ts";
 
 /**
  * The kernel the page runs on one CPU: the base bundle (vmlinux32.wasm +

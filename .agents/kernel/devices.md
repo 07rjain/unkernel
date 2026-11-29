@@ -3,16 +3,16 @@
 The kernel side of each host device. Host sides are in js.md, SMP paths
 in smp.md (Devices), imports and IRQ numbers in kernel.md.
 
-Display, input, sound, camera, vsock, shm and kwvirtio are lazy: each
-`_init` import returns < 0 (kwvirtio: <= 0) when the host has no such
+Display, input, sound, camera, vsock, shm, kwvirtio and kwserial are lazy: each
+`_init` import returns < 0 (kwvirtio, kwserial: <= 0) when the host has no such
 device, and then nothing is registered.
 Display, input and sound allocate nothing until a program opens the
 device, and the host is told on open and close; the camera tells the host
 only at STREAMON and STREAMOFF. None of these imports suspends. A new
 device adds only its own imports (diff the module's imports against a
 build without it). The CLI offers vsock by default and display, sound,
-the camera, shm and virtio-gpu on request (`--display`, `--sound`,
-`--camera`, `--shm`, `--gpu`); the page offers all but shm and virtio-gpu.
+the camera, shm, virtio-gpu and serial ports on request (`--display`,
+`--sound`, `--camera`, `--shm`, `--gpu`, `--serial`); the page offers all but shm and virtio-gpu.
 
 Sizes (lowered kernel): display +37 KiB, input +49 KiB, sound +142 KiB
 (30 KiB of it OSS; capture adds 871 bytes, 2026-11-29), vsock +45 KiB (+15.7 KB gzip), kwshm +6 KiB (+1.8 KB
@@ -21,6 +21,7 @@ kwvirtio with DRM and virtio-gpu +660 KB (+217 KB gzip; config.md);
 kwcam with V4L2 and videobuf2 +241 KB (+83 KB gzip, 64 KiB of RAM;
 H.264 and its controls 2,364 bytes of it, +1.1 KB gzip, no import;
 2026-11-29, config.md).
+kwserial with serial_core +40.9 KB (+14.5 KB gzip -9; 2026-11-28).
 
 ## Console (hvc_wasm)
 
@@ -487,6 +488,76 @@ There is no udev: the kw layer's rc gives `card*` to video (0660) and
 - Check: `node test/gpu/check.mjs` (a dumb-buffer client,
   `test/gpu/kms-dumb.c`, against the host's frame, and display size
   changes heard by `test/gpu/kms-hotplug.c`; testing.md).
+
+## kwserial (serial ports)
+
+`drivers/tty/serial/kwserial.c`, host `js/core/serial.ts`: the host's
+serial ports (Web Serial's in a browser) as `/dev/ttyACM0` to `ttyACM3` on
+serial_core, one per port `wasm_driver_serial_init()` offers (1..4). No
+8250 and no console on them; the major is dynamic. The name is cdc_acm's
+(this kernel has no USB), so that serial programs list the ports: pyserial
+(3.5) globs ttyACM* among others and drops ports whose sysfs parent is on
+the platform bus, which these are not (the parent is serial_core's port
+device, on serial-base); it lists all four, with or without a device
+(checked 2026-11-29).
+
+- Imports (`wasm_driver_serial_*`): `init`; `open(port)` at the first
+  open (0, or -ENODEV with no port in that slot; the host opens the
+  physical port afterwards, and a failure there comes as the hangup
+  event); `close(port)` at the last; `config(port, baud, cfg)` from
+  set_termios (cfg bits 0-3 data bits, 4 two stop bits, 5-6 parity, 0
+  none, 1 odd, 2 even, 7 CRTSCTS; baud 50 to 4000000; mark and space
+  parity are cleared); `write(port, buf, len)` and `read(port, buf, max)`,
+  which return the bytes the host took or gave during the call (`buf` a
+  kernel address, i64 at the JS boundary like the other drivers');
+  `set_signals(port, bits)` (DTR, RTS, BREAK: the whole state);
+  `status(port)`: levels (CTS, DSR, DCD, RI, a port attached, the host's
+  transmit queue empty) and events the read clears (bytes received, room
+  to transmit, an input changed, hangup; break, framing, parity and
+  overrun). Every call is made on CPU 0 with the port's lock held and
+  interrupts off; none suspends.
+- One IRQ for all ports, `WASM_IRQ_SERIAL` (12). Its handler reads each
+  open port's status and reports the receive errors first (the host
+  cannot place them in the byte stream): a break reads as a NUL, flagged
+  with BRKINT or PARMRK; with INPCK a flagged NUL stands for the character
+  with a framing or parity error, so PARMRK gives `\377 \0 \0`; an overrun
+  is counted and flagged, which n_tty only logs; IGNBRK and IGNPAR drop
+  them as 8250 does, and every one is counted (TIOCGICOUNT). Then the bytes
+  go into the tty, 512 per read and at most 64 KiB per interrupt (a work
+  item on CPU 0 takes the rest), DCD and CTS changes go through
+  serial_core, and every edge of the four inputs (RI's both) counts for
+  TIOCMIWAIT. TIOCMGET reports the inputs of the last status read.
+- Output: start_tx hands the transmit FIFO to `write`; after a short
+  count the rest waits for the room event. `tx_empty` reads the status, so
+  tcdrain returns once the host's queue is empty; `fifosize` 4096 is the
+  host's window (without CRTSCTS serial_core gives a drain up after twice
+  the time that many characters take).
+- Flow control: with CRTSCTS the host does RTS and CTS (serial_core's
+  AUTORTS and AUTOCTS), and in every mode a throttle (UPSTAT_SYNC_FIFO)
+  stops the driver reading from the host, which keeps the bytes, until
+  unthrottle; a full tty buffer is retried 10 ms later. Nothing received is
+  dropped in the kernel.
+- Hangup: the event hangs the tty up (readers get EOF, writers EIO), and
+  the last close closes the host's port; the next open asks the host
+  again. serial_core lets CAP_SYS_ADMIN open a port whose startup failed
+  (for setserial, with EIO on every read and write); the driver's tty
+  `open` fails it for root too, so an empty slot is ENODEV for everyone.
+- Snapshots: the host keeps no port state, so the park restore notifier
+  hangs up every port that was open (parking.md).
+- No kthreads; the retry work item runs on CPU 0 (`system_percpu_wq`). It
+  allocates only with host ports (about 1 KiB a port, and serial_core's
+  4 KiB transmit buffer while a port is open).
+- No udev: the kw layer's rc gives `/dev/ttyACM*` to dialout with mode 0666,
+  since the images' user is not in dialout (guest.md); on the base shell
+  they stay root's (0600).
+- kw_defconfig: SERIAL_KWSERIAL (selects SERIAL_CORE); not SERIAL_8250 or
+  a serial console.
+- Check: `pnpm test:serial` (the host's unit tests and
+  `test/serial.test.ts`: `test/serial/ttyacm.c` on FakeSerialBackend's
+  loopback, on the UP kernel and on 2 CPUs with
+  the program on CPU 1: termios, signals, break, data, inputs, errors,
+  hangup; no ports without the option, ENODEV for an empty slot, the rc's
+  modes on Alpine, a restored snapshot's hangup).
 
 ## 9p (host file systems)
 

@@ -12,8 +12,9 @@
 // - Network: Wisp, Tailscale (TailscaleSettings.tsx: set up, or the node's
 //   status, its exit node, the login server and keys; tailscale.ts), and the
 //   preview of the guest's web servers;
-// - Display and sound: display, guest GL, sound, the terminal font size (at
-//   once);
+// - Display and sound: display, guest GL, sound, serial ports (Web Serial
+//   devices for /dev/ttyACM0..3, at once: serial.ts), the terminal font size
+//   (at once);
 // - Desktop: the wallpaper and its dim and blur (at once, DesktopSettings.tsx);
 // - Session: suspend in the background, ask before closing;
 // - Keyboard: the shortcuts (keys.ts COMMANDS), under the keyboard the
@@ -27,6 +28,8 @@
 // the document, as the old dialog's were.
 import { useRef, useState } from "react";
 import { KW } from "../kw.ts";
+import { connectSerial, disconnectSerial, useSerial } from "../serial.ts";
+import type { SerialPortState } from "../sdk.ts";
 import { lastPreviewPort, openPreview, previewSupported } from "../preview.ts";
 import { APPLE, CHORD, COMMANDS, DIALOG_KEYS, PREFIX, directKeys, keyFor } from "../keys.ts";
 import { ui$, useStore, type Tab } from "../store.ts";
@@ -44,7 +47,7 @@ const SECTIONS: SectionDef[] = [
 	{ id: "distro", name: "Distro", icon: <LayersIcon />, desc: "The root file system the guest boots. Applied when you reboot." },
 	{ id: "storage", name: "Storage", icon: <DiskIcon size={14} />, desc: "The data disk: /data and your changes to the root, kept in this browser." },
 	{ id: "network", name: "Network", icon: <PreviewIcon size={14} />, desc: "The guest's internet, and its web servers in a browser window." },
-	{ id: "display", name: "Display and sound", icon: <DisplayIcon size={14} />, desc: "The guest's devices (applied when you reboot) and the terminal's font and colours." },
+	{ id: "display", name: "Display and sound", icon: <DisplayIcon size={14} />, desc: "The guest's devices (applied when you reboot), and its serial ports and the terminal's font and colours (at once)." },
 	{ id: "desktop", name: "Desktop", icon: <WallpaperIcon size={14} />, desc: "The theme, the wallpaper and the console after boot. Applied at once." },
 	{ id: "session", name: "Session", icon: <PauseIcon size={14} />, desc: "Saving the running system when the tab is hidden or closed." },
 	{ id: "keys", name: "Keyboard", icon: <KeysIcon />, desc: <>Shortcuts work anywhere: {PREFIX}, then a key.</> },
@@ -83,7 +86,7 @@ export function Settings() {
 				: id === "distro" ? <DistroOptions />
 				: id === "storage" ? <Storage />
 				: id === "network" ? <Network />
-				: id === "display" ? <><DisplayOptions /><H3>Terminal</H3><FontSize /><TermTheme /><TermGlass /></>
+				: id === "display" ? <><DisplayOptions /><H3>Serial ports</H3><SerialPorts /><H3>Terminal</H3><FontSize /><TermTheme /><TermGlass /></>
 				: id === "desktop" ? <DesktopSettings />
 				: id === "session" ? <SessionOptions />
 				: id === "keys" ? <KeysHelp />
@@ -144,6 +147,50 @@ function DataDisk() {
 					onClick={() => ui.safeModeToggle()}>{safe ? "Leave safe mode" : "Safe mode"}</button>
 				<input ref={file} type="file" id="data-file" accept=".gz,.kwsparse,application/gzip,application/octet-stream" hidden
 					onChange={(e) => { const f = e.currentTarget.files?.[0]; if (f) ui.dataImport(f); }} />
+			</div>
+		</>
+	);
+}
+
+/** What a port is doing, in a few words. */
+function serialUse(p: SerialPortState): string {
+	if (p.error && !p.guestOpen) return p.error;
+	if (p.hungUp) return "hung up: the program using it should close it";
+	if (!p.guestOpen) return "not in use";
+	const c = p.config;
+	if (p.phase !== "open" || !c) return "opening";
+	return `in use, ${c.baudRate} ${c.dataBits}${c.parity[0]!.toUpperCase()}${c.stopBits}${c.flowControl === "hardware" ? " RTS/CTS" : ""}`;
+}
+
+/** Web Serial devices on the guest's /dev/ttyACM0..3 (serial.ts); applied at once, outside the Options form. */
+function SerialPorts() {
+	const v = useSerial();
+	if (v.why) return <p id="serial-status" className="text-muted">Serial devices are not available: {v.why}.</p>;
+	const attached = v.ports.filter((p) => p.attached);
+	const full = v.running && attached.length === v.ports.length;
+	return (
+		<>
+			<p id="serial-status" className="text-muted">
+				A USB serial device (an ESP32, an Arduino) for the guest: Connect, pick it, then use its <code className="text-fg">/dev/ttyACM</code> port in the guest
+				(<code className="text-fg">picocom -b 115200 /dev/ttyACM0</code>, esptool, arduino-cli). Ports allowed here before come back at the next boot.
+			</p>
+			{attached.length > 0 && (
+				<ul id="serial-ports" className="mt-3 flex flex-col gap-1.5">
+					{attached.map((p) => (
+						<li key={p.slot} id={`serial-port-${p.slot}`} className="flex flex-wrap items-center gap-x-3 gap-y-1">
+							<code className="text-fg">{p.device}</code>
+							<span className="text-muted">{p.info?.label ?? "serial port"}</span>
+							<span className="mr-auto text-[11.5px] text-faint">{serialUse(p)}</span>
+							<button type="button" className="btn btn-sm" title="Detach it from the guest (a program using it sees a hangup) and forget it"
+								onClick={() => void disconnectSerial(p.slot)}>Disconnect</button>
+						</li>
+					))}
+				</ul>
+			)}
+			<div className="mt-3 flex flex-wrap items-center gap-2">
+				<button id="serial-connect" type="button" className="btn btn-sm" disabled={!v.running || full}
+					title={!v.running ? "Once the system runs" : full ? "Every port has a device; disconnect one first" : "Pick a serial device for the guest"}
+					onClick={() => connectSerial()}>Connect…</button>
 			</div>
 		</>
 	);

@@ -16,6 +16,7 @@ import type { SoundHost, SoundInOption, SoundInStats, SoundOption, SoundState, S
 import { CameraFrameStore, prepareCamera, type CameraFormat, type CameraOption, type CameraStats } from "./camera.ts";
 import { VsockHost, type Vsock, type VsockStats } from "./vsock.ts";
 import { inlineShm, type Shm, type ShmClient, type ShmStats } from "./shm.ts";
+import { SerialHost, serialPorts, type Serial, type SerialOption, type SerialStats } from "./serial.ts";
 import type { GpuBackend, VirtioGpuStats } from "./virtio-gpu.ts";
 import { attachOn, connectOn, execOn, spawnOn, ttySessions, type AttachOptions, type ConnectOptions, type ExecOptions, type ExecResult, type GuestSocket, type PipeOptions, type Pty, type PtyOptions, type Subprocess, type TtySessionSnapshot } from "./tty.ts";
 import { fetchOver } from "./http.ts";
@@ -223,6 +224,19 @@ export interface CreateKernelOptions {
 	 */
 	shm?: boolean;
 	/**
+	 * Serial ports (kwserial, serial.ts): the guest gets /dev/ttyACM0 to
+	 * ttyACM3 (or `ports` of them), and `serial` on the instance attaches a
+	 * backend to a port (a Web Serial SerialPort through webSerialBackend()
+	 * in browsers, FakeSerialBackend anywhere) and detaches it, at any time.
+	 * A guest open of a port without one fails with ENODEV; the physical port
+	 * is opened at the guest's open with its termios settings and closed at
+	 * its last close. true (4 ports), a count, or options (`attach` gives
+	 * backends at boot). Costs nothing until a port is opened. Default false:
+	 * the kernel registers no port. The ports run on this thread in worker
+	 * mode too.
+	 */
+	serial?: boolean | number | SerialOption;
+	/**
 	 * A virtio-gpu device (kwvirtio, virtio-gpu.ts): the guest gets
 	 * /dev/dri/card0 and renderD128 (driver virtio_gpu), and while a client
 	 * has a framebuffer on its scanout, frame() and `display` show that
@@ -415,6 +429,7 @@ export interface InstanceStats extends KernelStats {
 	camera?: CameraStats;
 	vsock?: VsockStats;
 	shm?: ShmStats;
+	serial?: SerialStats;
 	/** virtio-gpu (gpu option): commands, transfers, flushes. */
 	gpu?: VirtioGpuStats;
 }
@@ -593,6 +608,12 @@ export interface KernelHandle {
 	 */
 	readonly shm: Shm | undefined;
 	/**
+	 * With the serial option: attach() and detach() backends on the guest's
+	 * ports and watch them (state(), onChange()). The ports run on this
+	 * thread in both modes (in worker mode their bytes cross as messages).
+	 */
+	readonly serial: Serial | undefined;
+	/**
 	 * How input and frames reach the kernel: "inline" (this thread),
 	 * "messages" or "shared" (worker mode; see WorkerOption.shared).
 	 */
@@ -605,6 +626,18 @@ export interface KernelHandle {
 	readonly va: VaHost | undefined;
 	/** With `net.tailscale`: the guest's Tailscale node (status(), resolve(), logout()); on this thread in both modes, closed at exit. */
 	readonly tailscale: TailscaleClient | undefined;
+}
+
+/** The serial option's `attach`: backend i to slot i (one that cannot be attached is logged). */
+export function attachSerialBackends(host: SerialHost, list: SerialOption["attach"], log: (msg: string) => void): void {
+	(list ?? []).forEach((b, i) => {
+		if (!b) return;
+		try {
+			host.attach(b, i);
+		} catch (e) {
+			log(`[serial] ${(e as Error).message}`);
+		}
+	});
 }
 
 function isBackend(n: NetDevice | NetBackend): n is NetBackend {
@@ -633,6 +666,7 @@ export class KernelInstance implements KernelHandle {
 	#compileMs: number;
 	#vsock: VsockHost | undefined;
 	#shm: ShmClient | undefined;
+	#serial: SerialHost | undefined;
 	#mounts = new MountTable(undefined, () => {});
 	#commands = new CommandTable(undefined, () => {});
 	#gl: GlHost | undefined;
@@ -657,6 +691,7 @@ export class KernelInstance implements KernelHandle {
 			this.#mounts.shutdown();
 			this.#vsock?.shutdown();
 			this.#shm?.shutdown();
+			this.#serial?.shutdown();
 			this.#closeNet();
 			void this.#tailscale?.close();
 			this.#out.close();
@@ -823,6 +858,16 @@ export class KernelInstance implements KernelHandle {
 		return this.#shm;
 	}
 
+	/** @internal The serial ports' end, when the serial option is set. */
+	attachSerial(host: SerialHost | undefined): void {
+		this.#serial = host;
+	}
+
+	/** With the serial option: the guest's serial ports (serial.ts SerialHost). */
+	get serial(): SerialHost | undefined {
+		return this.#serial;
+	}
+
 	/** @internal Disks built from specs, closed (after their last save) when the kernel exits. */
 	own(disks: BlockDevice[]): void {
 		this.#owned.push(...disks);
@@ -947,6 +992,7 @@ export class KernelInstance implements KernelHandle {
 			camera: k.camera.enabled ? k.camera.statsNow() : undefined,
 			vsock: this.#vsock ? { ...this.#vsock.stats } : undefined,
 			shm: this.#shm?.stats,
+			serial: this.#serial?.stats,
 			gpu: k.gpu ? { ...k.gpu.stats } : undefined,
 		};
 	}
@@ -1081,6 +1127,7 @@ export async function createKernelOn(platform: Platform, opts: CreateKernelOptio
 	if (opts.worker) {
 		checkWorkerOptions(platform, opts);
 		const vm = await createKernelInWorker(platform, opts, progress, glPrep?.gpu, mounts, cameraStore);
+		if (vm.serial) attachSerialBackends(vm.serial, typeof opts.serial === "object" ? opts.serial.attach : undefined, opts.log ?? ((m: string) => console.error(m)));
 		vm.startMounts(mounts);
 		vm.startCommands(commands);
 		vm.attachGl(startGl(glPrep, vm.vsock, opts.log ?? ((m: string) => console.error(m))));
@@ -1135,6 +1182,13 @@ export async function createKernelOn(platform: Platform, opts: CreateKernelOptio
 	}
 
 	let kernelRef: Kernel | undefined;
+	// kwserial: the ports here (SerialHost), or with serial.raw (the kernel worker) on its owner.
+	const nSerial = serialPorts(opts.serial);
+	const serialOpt = typeof opts.serial === "object" ? opts.serial : undefined;
+	const serialHost = nSerial && !serialOpt?.raw ? new SerialHost({
+		ports: nSerial, log,
+		send: (ops) => { for (const m of ops) kernelRef?.serial.receive(m); },
+	}) : undefined;
 	const vsock = vopt && !raw ? new VsockHost({
 		send: (pkt) => kernelRef?.vsock.deliver(pkt),
 		bufferSize: typeof vopt === "object" ? vopt.bufferSize : undefined,
@@ -1174,6 +1228,8 @@ export async function createKernelOn(platform: Platform, opts: CreateKernelOptio
 			onVsockPacket: raw ? raw.onPacket : vsock && ((pkt) => vsock.receive(pkt)),
 			onVsockInit: raw ? raw.onInit : vsock && ((cid, rxMax) => vsock.deviceReady(cid, rxMax)),
 			shm: !!opts.shm,
+			serialPorts: nSerial,
+			onSerial: serialOpt?.raw ? serialOpt.raw.send : serialHost && ((m) => serialHost.receive(m)),
 			log: opts.log,
 			write: (bytes) => {
 				opts.onOutput?.(bytes);
@@ -1196,6 +1252,8 @@ export async function createKernelOn(platform: Platform, opts: CreateKernelOptio
 	}
 	instance.attachTailscale(tailscale);
 	if (vsock) instance.attachVsock(vsock);
+	instance.attachSerial(serialHost);
+	if (serialHost) attachSerialBackends(serialHost, serialOpt?.attach, log);
 	instance.skippedDisks = skipped;
 	instance.distro = distro?.disk.info;
 	instance.own(owned);

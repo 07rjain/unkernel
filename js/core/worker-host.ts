@@ -23,6 +23,7 @@ import { cameraSourceCodecs, createCameraFrames, type CameraFormat, type CameraF
 import { createChunkRing } from "./camera-chunks.ts";
 import { VsockHost, type VsockStats } from "./vsock.ts";
 import { ShmClient, ShmError, ShmInPlace, type ShmCall, type ShmCallResult, type ShmLocal } from "./shm.ts";
+import { SerialHost, serialPorts, type SerialOption } from "./serial.ts";
 import { attachOn, connectOn, execOn, spawnOn, ttySessions, type AttachOptions, type ConnectOptions, type ExecOptions, type ExecResult, type GuestSocket, type PipeOptions, type Pty, type PtyOptions, type Subprocess, type TtySessionSnapshot } from "./tty.ts";
 import { fetchOver } from "./http.ts";
 import { CommandTable, type HostCommand, type parseCommands } from "./commands.ts";
@@ -166,6 +167,8 @@ export interface WorkerKernelOptions {
 	vsock?: boolean | VsockOption;
 	/** kwshm: the API (ShmClient) runs here, the calls run in the worker. */
 	shm?: boolean;
+	/** kwserial: the ports (SerialHost and its backends) run here, the kernel's end in the worker. */
+	serial?: boolean | number | SerialOption;
 	/** The shared transport's control block (worker-shared.ts), also sent in the boot spec; absent: messages. */
 	shared?: SharedArrayBuffer;
 	/** The console ring (console-ring.ts), also sent in the boot spec: read here. */
@@ -250,6 +253,7 @@ export class WorkerKernel implements KernelHandle {
 	#tunnelOut: Uint8Array[] = [];
 	#gpu: GpuRenderer | undefined;
 	#shm: ShmClient | undefined;
+	#serial: SerialHost | undefined;
 	#shmCalls = new Map<number, { resolve: (v: ShmCallResult) => void; reject: (e: Error) => void }>();
 	#nextShm = 1;
 	/** shm writes on their way: reads go as messages meanwhile, behind them. */
@@ -368,6 +372,12 @@ export class WorkerKernel implements KernelHandle {
 					return inPlace();
 				},
 			});
+		}
+		const nSerial = serialPorts(opts.serial);
+		if (nSerial) {
+			// The ports run here (a page's SerialPort objects cannot be posted); the worker's
+			// kernel keeps what its imports answer at once, and the rest crosses as "serial" batches.
+			this.#serial = new SerialHost({ ports: nSerial, log: opts.log, send: (ops) => post({ t: "serial", ops }) });
 		}
 		this.exited = new Promise((r) => (this.#resolveExit = r));
 		this.started = new Promise((resolve, reject) => {
@@ -489,6 +499,9 @@ export class WorkerKernel implements KernelHandle {
 			break;
 		case "tunnel-reset":
 			this.#tailscale?.guestReset();
+			break;
+		case "serial":
+			if (this.#serial) for (const op of m.ops) this.#serial.receive(op);
 			break;
 		case "gpu": {
 			const gpu = this.#gpu;
@@ -659,6 +672,7 @@ export class WorkerKernel implements KernelHandle {
 		for (const c of this.#shmCalls.values()) c.reject(new ShmError("ECONNABORTED", "the kernel exited"));
 		this.#shmCalls.clear();
 		this.#shm?.shutdown();
+		this.#serial?.shutdown();
 		if (!this.#isStarted) this.#rejectStarted(new BootError("boot", res.reason, { cause: res.error }));
 		this.#out.close();
 		// A sync still unanswered was not confirmed by a flush (the worker answers its own
@@ -947,6 +961,17 @@ export class WorkerKernel implements KernelHandle {
 		return this.#shm;
 	}
 
+	/**
+	 * With the serial option: the guest's serial ports, as inline
+	 * (SerialHost). The ports and their backends run on this thread; the
+	 * kernel's requests come from the worker in batches (at its next
+	 * suspension) and the answers go back as messages, which the worker takes
+	 * while the kernel is suspended (up to 20 ms while the guest is busy).
+	 */
+	get serial(): SerialHost | undefined {
+		return this.#serial;
+	}
+
 	/** With the sound option: the playback state, as the worker last reported it. */
 	get sound(): { readonly state: SoundState; readonly playing: boolean } | undefined {
 		const s = this.#soundState;
@@ -1116,7 +1141,7 @@ export class WorkerKernel implements KernelHandle {
 	stats(): InstanceStats {
 		const s = this.#stats!;
 		const vsock: VsockStats | undefined = this.#vsock ? { ...this.#vsock.stats } : undefined;
-		return { ...s, vsock, shm: this.#shm?.stats, uptimeMs: this.#result || !s.uptimeMs ? s.uptimeMs : s.uptimeMs + performance.now() - this.#statsAt };
+		return { ...s, vsock, shm: this.#shm?.stats, serial: this.#serial?.stats, uptimeMs: this.#result || !s.uptimeMs ? s.uptimeMs : s.uptimeMs + performance.now() - this.#statsAt };
 	}
 }
 
@@ -1153,7 +1178,7 @@ export async function createKernelInWorker(platform: Platform, opts: CreateKerne
 	const endpoint = platform.spawnWorker!();
 	const vm = new WorkerKernel(endpoint, {
 		onOutput: opts.onOutput, onProgress: progress, log, onDiskError: opts.onDiskError,
-		display: opts.display ?? (opts.gpu ? true : undefined), onDisplay: opts.onDisplay, onInput: opts.onInput, sound: opts.sound, soundRing, soundIn: opts.soundIn, soundInRing, camera: opts.camera, cameraFrames, cameraStore, cameraChunks, vsock: opts.vsock ?? true, shm: opts.shm, shared,
+		display: opts.display ?? (opts.gpu ? true : undefined), onDisplay: opts.onDisplay, onInput: opts.onInput, sound: opts.sound, soundRing, soundIn: opts.soundIn, soundInRing, camera: opts.camera, cameraFrames, cameraStore, cameraChunks, vsock: opts.vsock ?? true, shm: opts.shm, serial: opts.serial, shared,
 		console: consoleRing, gpu,
 	});
 	// A snapshot's host file systems are served here again before the worker resumes the kernel.
@@ -1211,6 +1236,7 @@ export async function createKernelInWorker(platform: Platform, opts: CreateKerne
 			camera: opts.camera ? { ...(cameraFrames && { frames: cameraFrames }), ...(cameraCodecs.length && { compressed: cameraCodecs }), ...(cameraChunks && { chunks: cameraChunks }) } : false,
 			vsock: !!(opts.vsock ?? true),
 			shm: !!opts.shm,
+			serial: serialPorts(opts.serial) || undefined,
 			gpu: gpu ? "virgl" : !!opts.gpu,
 			shared,
 			console: consoleRing,

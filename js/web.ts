@@ -36,6 +36,8 @@ export { requestUserMedia, stopUserMedia } from "./web/user-media.ts";
 export type { UserMediaResult } from "./web/user-media.ts";
 export { webCpuBlocker } from "./web/cpu.ts";
 export { serveWasiPrograms } from "./web/wasi.ts";
+export { WebSerialBackend, serialPortLabel, webSerial, webSerialBackend, webSerialBlocker } from "./web/serial.ts";
+export type { WebSerial, WebSerialBackendOptions, WebSerialPort } from "./web/serial.ts";
 
 /**
  * The bundled kernel: vmlinux32.wasm with the base initramfs, its command

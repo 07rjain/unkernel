@@ -15,7 +15,7 @@
 // command line, initrd) are a WASI preview 1 subset (wasi.ts); task
 // switching, kwblk, kwnet, kwfb (display.ts), kwinput (input.ts), kwsnd
 // (sound.ts), kwcam (camera.ts), kwvsock (vsock.ts), kwshm (shm.ts), kwvirtio (virtio.ts: virtio-gpu,
-// virtio-gpu.ts), the console window size, the host stack
+// virtio-gpu.ts), kwserial (serial.ts), the console window size, the host stack
 // trace and kwemu's JIT tier (kw_host_jit_*, jit.ts) are module "unkernel".
 // Every
 // import except the suspending ones (wasm_switch_to, poll_oneoff,
@@ -42,6 +42,7 @@ import { JIT_MIRROR_WORDS, JitHost, jitBufFromMirror, jitStatsFromMirror, sumJit
 import { SoundHost, type SoundInOption, type SoundOption } from "./sound.ts";
 import { CameraHost, type CameraFrameStore, type CameraOption } from "./camera.ts";
 import { ShmDevice } from "./shm.ts";
+import { IRQ_SERIAL, SerialDevice, type SerialDown } from "./serial.ts";
 import { HOLD_CLOCK_LAG_MS, SNAPSHOT_COMMIT_TIMEOUT_MS, SnapshotCommitError, awakeTimeout, copySnapshotMemory, restoreSnapshotMemory, snapshotCpuMismatch, snapshotDeviceMismatch, snapshotDiskMismatch, type DeviceSnapshots, type KernelSnapshot, type SnapshotOptions } from "./snapshot.ts";
 import { VirtioHost } from "./virtio.ts";
 import { VirtioGpu, type GpuBackend } from "./virtio-gpu.ts";
@@ -208,6 +209,14 @@ export interface KernelConfig {
 	gpu?: boolean;
 	/** The device's 3D side (gl-gpu.ts VirglGpuBackend), with `gpu`; without one it is 2D. */
 	gpuBackend?: GpuBackend;
+	/**
+	 * Offer kwserial (serial.ts): this many ports (1..4, /dev/ttyACM0..).
+	 * Default 0: wasm_driver_serial_init answers -ENODEV and the kernel
+	 * registers none.
+	 */
+	serialPorts?: number;
+	/** Where kwserial's requests go (SerialHost.receive(), or the worker's message to its owner). */
+	onSerial?: (m: SerialDown) => void;
 	/**
 	 * Offer kwemu's JIT tier (hot guest code compiled to WebAssembly; see
 	 * jit.ts). Default true; false makes kwemu interpret everything. A
@@ -379,6 +388,8 @@ export class Kernel {
 	virtio: VirtioHost;
 	/** The virtio-gpu device model (gpu option), else undefined. */
 	gpu: VirtioGpu | undefined;
+	/** kwserial's kernel end (serial.ts): RX and TX in flight, levels and events; the ports are SerialHost's. */
+	serial: SerialDevice;
 	memory!: WebAssembly.Memory;
 	memory64 = false;
 	/** The module imports a shared memory (a kernel linked with --shared-memory). */
@@ -487,6 +498,7 @@ export class Kernel {
 			driver: WebAssembly.Module.imports(opts.module).some((i) => i.module === "unkernel" && i.name === "wasm_driver_shm_init"),
 		});
 		this.virtio = new VirtioHost({ memory: () => this.memory, raise: () => this.raiseIrq(IRQ_VIRTIO), log: this.log });
+		this.serial = new SerialDevice({ ports: opts.serialPorts, memory: () => this.memory, raise: () => this.raiseIrq(IRQ_SERIAL), send: opts.onSerial });
 		if (opts.gpu) {
 			const gpu = new VirtioGpu({ memory: () => this.memory, display: this.display, backend: opts.gpuBackend, log: this.log });
 			this.virtio.add(gpu);
@@ -922,6 +934,7 @@ export class Kernel {
 		if (this.shm.enabled) d.shm = this.shm.probed ? this.shm.saveState() : null;
 		if (this.opts.net) d.network = this.netMac ? { mac: [...this.netMac] } : null;
 		if (this.gpu) d.gpu = this.virtio.probed ? { transport: this.virtio.saveState() } : null;
+		if (this.serial.enabled) d.serial = this.serial.probed ? this.serial.saveState() : null;
 		return d;
 	}
 
@@ -939,6 +952,8 @@ export class Kernel {
 		if (d.vsock) this.vsock.restoreState(d.vsock);
 		if (d.shm) this.shm.restoreState(d.shm);
 		if (d.gpu) this.virtio.restoreState(d.gpu.transport);
+		// No port state: ports the guest had open come back hung up (with or without the option now).
+		if (d.serial) this.serial.restoreState(d.serial);
 		if (d.network && this.opts.net) {
 			this.netMac = Uint8Array.from(d.network.mac);
 			this.opts.net.attach?.(this);
@@ -1146,6 +1161,7 @@ export class Kernel {
 		Object.assign(unkernel, this.vsock.imports());
 		Object.assign(unkernel, this.shm.imports());
 		Object.assign(unkernel, this.virtio.imports());
+		Object.assign(unkernel, this.serial.imports());
 		Object.assign(unkernel, this.jit.imports());
 
 		const imports: Record<string, Record<string, unknown>> = {

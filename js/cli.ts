@@ -32,7 +32,7 @@ import type { FetchDistroProgress } from "./node/distro-fetch.ts";
 // 2026-11-22). Not in the SDK: only this entry turns it on.
 nodeModule.enableCompileCache?.();
 const {
-	BTN_LEFT, BTN_MIDDLE, BTN_RIGHT, KernelInstance, NetStack, bundledBoot, cliCamera, cliSound, cliSoundIn, createImageFromKwsparse, createKernelOn,
+	BTN_LEFT, BTN_MIDDLE, BTN_RIGHT, FakeSerialBackend, KernelInstance, NetStack, bundledBoot, cliCamera, cliSound, cliSoundIn, createImageFromKwsparse, createKernelOn,
 	decodeSnapshot, directBackend, distroFetcher, domCodeToLinux, encodeSnapshot, formatProfile, frameToPpm, isCheckout,
 	moduleIsMemory64, nodeFs, nodePlatform, openDisk, serveWasiPrograms, smpKernelFromBundle, symbolizeProfile, tailscaleArgs, wispBackend,
 } = await import("./node/cli-imports.ts");
@@ -53,7 +53,7 @@ const USAGE = `Usage: unkernel [kernel.wasm | --kernel kernel.wasm] [--distro al
        [--tailscale] [--tailscale-authkey KEY] [--tailscale-state FILE] [--tailscale-login-server URL]
        [--tailscale-hostname NAME] [--tailscale-accept-routes] [--tailscale-rewrite]
        [--tailscale-exit-node NAME]
-       [--sound | --sound-wav FILE] [--sound-in | --sound-in-wav FILE] [--camera[=h264]] [--no-vsock] [--shm] [--worker[=shared|messages]] [--cpus N]
+       [--sound | --sound-wav FILE] [--sound-in | --sound-in-wav FILE] [--camera[=h264]] [--no-vsock] [--shm] [--serial] [--worker[=shared|messages]] [--cpus N]
        [--mount HOSTDIR:GUESTPATH[:ro]]... [--forward HOSTPORT:GUESTPORT]... [--wasi]
        [--restore FILE]
 
@@ -242,6 +242,11 @@ shell).
 the host, which reads and writes their pages in place; the SDK's vm.shm). The
 CLI itself opens nothing; it is there for kwtest's checks. Without it there is
 no /dev/kwshm.
+
+--serial gives the guest serial ports (kwserial: /dev/ttyACM0 to ttyACM3) with a
+loopback on /dev/ttyACM0 (what the guest writes there it reads back; the input
+signals are all low) and nothing on the others (an open fails with ENODEV).
+There is no real serial port on Node; the page attaches Web Serial ports.
 
 Interactive when stdin is a TTY (raw mode; Ctrl-] quits). With --input, the text
 is typed into the console after boot (\\n = Enter, ^C = Ctrl-C, {N} = pause N
@@ -661,6 +666,7 @@ try {
 		camera: camera.option,
 		vsock: !flag("no-vsock"),
 		shm: flag("shm"),
+		serial: flag("serial") ? { attach: [new FakeSerialBackend()] } : undefined,
 		mounts,
 		restore,
 		distro,

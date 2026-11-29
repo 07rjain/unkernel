@@ -120,6 +120,15 @@ async function run(kernelPath: string, initrdPath: string, cmdline = "console=hv
 		wasm_driver_virtio_queue_set: () => -ENODEV,
 		wasm_driver_virtio_notify: () => {},
 		wasm_driver_virtio_interrupt: () => 0,
+		// kwserial: no ports, so nothing else is called.
+		wasm_driver_serial_init: () => -ENODEV,
+		wasm_driver_serial_open: () => -ENODEV,
+		wasm_driver_serial_close: () => {},
+		wasm_driver_serial_config: () => {},
+		wasm_driver_serial_write: () => 0,
+		wasm_driver_serial_read: () => 0,
+		wasm_driver_serial_set_signals: () => {},
+		wasm_driver_serial_status: () => 0,
 		// kwemu's JIT tier (js/core/jit.ts): not offered here, so kwemu
 		// only interprets and never calls the other two.
 		kw_host_jit_caps: () => 0,

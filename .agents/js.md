@@ -276,6 +276,9 @@ parts that are easy to get wrong.
     clients end, and listeners stay; detachable terminal sessions are kept
     by kwtty for `attach()` (Programs on a pty, below). The CLI's `--forward` listeners and
     the SDK's `vsock.listen()` are the new host's own.
+  - serial: the port count and which ports the guest had open, which the
+    restore hangs up (no port state; not checked against the restoring
+    machine; Serial ports, below).
   - network: the MAC kwnet got; the restore calls `NetDevice.attach()`
     again. The stack keeps no state across it: a guest TCP segment of an
     old flow gets an RST (`NetStack`, no such connection), so a flow ends
@@ -317,7 +320,7 @@ parts that are easy to get wrong.
   mount, and a MemoryFs mount, across a restore.
 - Any host that instantiates the kernel itself must provide the three
   `unkernel.kw_host_jit_*` imports (caps returning 0 is enough), and the
-  display, input, sound, camera, vsock, shm and virtio imports (kernel/devices.md;
+  display, input, sound, camera, vsock, shm, virtio and serial imports (kernel/devices.md;
   `_init` returning -1 is enough, `wasm_driver_virtio_init` 0, as `test/wasi-node.ts` does, which also answers
   `wasm_driver_vsock_keep` with 0). `Kernel.imports()`
   fills a missing import with a stub that throws when called, so an old
@@ -502,7 +505,7 @@ parts that are easy to get wrong.
 ## Worker mode (`createKernel({ worker: true })`)
 
 - Works on Node and in browsers, with disks, network, display, evdev,
-  sound, the camera, vsock and shm. Owner side `js/core/worker-host.ts`
+  sound, the camera, vsock, shm and serial ports. Owner side `js/core/worker-host.ts`
   (`WorkerKernel`), worker side `js/core/worker-serve.ts` (`serveKernel()`,
   which calls `createKernelOn()`, so defaults, progress and errors match
   inline mode), messages `js/core/worker-protocol.ts`; all universal, no
@@ -1587,6 +1590,68 @@ parts that are easy to get wrong.
   each read path: SMP in place, the ring, messages on UP and SMP, with a
   release while views are held and a snapshot and restore) with
   `guest/src/kwshm.c`. Skipped when the kernel has no kwshm.
+
+## Serial ports (`js/core/serial.ts`, `js/web/serial.ts`)
+
+- The host side of kwserial (`/dev/ttyACM0` to `ttyACM3`, serial_core;
+  kernel/devices.md), described at the top of serial.ts. `serial: true`
+  (4 ports), a count (1 to 4) or `{ ports, attach }`; without it
+  `wasm_driver_serial_init` answers -ENODEV. `SerialDevice`
+  (`Kernel.serial`) is the kernel's end: the imports (none suspends), IRQ
+  12 for every port, and per port what they answer at once (attached, RX
+  bytes, TX bytes in flight, input levels, event bits). `SerialHost` is the
+  ports' end and the API (`vm.serial`, `Serial`: attach(), detach(),
+  state(), onChange(), onWanted(): a guest open of a port with no
+  backend, at most one a second for a port), each port a queue of ops (open, config, signals,
+  write, close) run one at a time against a `SerialBackend`. The two talk
+  in ordered `SerialDown` / `SerialUp` messages; `gen` numbers the guest's
+  sessions, and the kernel's end drops what belongs to an older one.
+- The physical open waits 30 ms after the guest's latest config (250 ms
+  after its open at most), so a tty open's open, config and DTR|RTS, and a
+  program's tcsetattr right after its open, are one physical open. Web
+  Serial cannot change an open port: a config different from the open
+  port's is a close and an open in the queue, after the writes before it
+  and before those after it, and the guest's last signal state is set again
+  after it. A config op carries its own settings and a sequence number:
+  those the open took already do nothing. Signal changes are never merged.
+- TX: 4096 bytes in flight per port (`SERIAL_TX_WINDOW`, kwserial's FIFO
+  size: tcdrain without CRTSCTS waits at most twice that many characters'
+  time), counted until the backend's write() resolved; "TX room" once half
+  is free after a short write, "TX empty" (a level) at none. Consecutive
+  writes go out as one chunk. RX: the reader stops while 64 KiB wait for
+  the kernel's read, so a fast sender is held by the OS (and RTS/CTS)
+  instead of dropped here. The input signals are polled every 75 ms (Web
+  Serial has no change event) while the guest has the port open.
+- Hangup: a lost device (the backend's `listen()`, or NetworkError from a
+  read or write: the backend is detached), detach() while open, or a failed
+  open or reopen. The session's writes are then taken and dropped until the
+  kernel closes it. Other read errors are events and the reader goes on
+  (BreakError, FramingError, ParityError, BufferOverrunError,
+  BufferOverflowError).
+- Worker mode: SerialDevice is in the worker, SerialHost on the owner
+  (`WorkerKernel.serial`), where `navigator.serial.requestPort()` is and
+  the backends are (a SerialPort cannot be posted, and opening the granted
+  port in the worker through its own `getPorts()` could not tell two
+  identical boards apart). The kernel's requests cross as "serial" batches
+  (one per microtask, or at once past 64 or 64 KiB of writes; written
+  bytes transferred), the answers as "serial" messages, which the worker
+  takes when the kernel suspends. The windows bound what is in flight.
+- Snapshots: `DeviceSnapshots.serial` is the port count and the ports the
+  guest had open; a restore raises a hangup for those (the kernel hangs
+  them up itself too) and opens nothing. It is not one of the checked
+  device kinds: restored without the option, the kernel's opens get
+  ENODEV.
+- Backends: `WebSerialBackend` (`webSerialBackend(port)`, js/web/serial.ts:
+  opens 7 or 8 data bits only, 5 and 6 as 8; close() cancels the reader and
+  flushes or, with a write stuck, aborts the writer before port.close()),
+  and `FakeSerialBackend`, a loopback with scriptable input signals, error
+  injection, unplugging, held writes and a timed record of every open,
+  close, setSignals and write. The CLI's `--serial` attaches one to
+  ttyACM0. Node has no real serial port.
+- Test: `pnpm test:serial-host` (`test/serial-host.test.ts`, no kernel: the
+  imports on a memory of their own against the fake, inline and across a
+  MessageChannel; in `pnpm test`), and `pnpm test:serial`, which adds the
+  kernel end to end (`test/serial.test.ts` with `test/serial/ttyacm.c`).
 
 ## virtio and virtio-gpu (`js/core/virtio.ts`, `virtio-gpu.ts`)
 

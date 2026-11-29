@@ -21,6 +21,7 @@ import type { CameraSnapshot } from "./camera.ts";
 import type { DisplaySnapshot } from "./display.ts";
 import type { InputSnapshot } from "./input.ts";
 import type { ShmSnapshot } from "./shm.ts";
+import type { SerialSnapshot } from "./serial.ts";
 import type { SoundSnapshot } from "./sound.ts";
 import type { TtySessionSnapshot } from "./tty.ts";
 import type { VirtioTransportSnapshot } from "./virtio.ts";
@@ -49,6 +50,13 @@ export interface DeviceSnapshots {
 	 * model itself has nothing to keep.
 	 */
 	gpu?: { transport: VirtioTransportSnapshot[] } | null;
+	/**
+	 * kwserial: the port count and the ports the guest had open, which a
+	 * restore hangs up. No port state. Not checked against the restoring
+	 * machine (not one of DeviceKind): without the serial option its opens
+	 * get ENODEV, and a machine saved without it never registered a port.
+	 */
+	serial?: SerialSnapshot | null;
 }
 
 /** The devices of DeviceSnapshots that a restore must find configured, or not, as saved. */

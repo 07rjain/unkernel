@@ -32,4 +32,5 @@ wasm-kwvsock-an-AF_VSOCK-transport-to-the-JavaScript.patch
 wasm-kwshm-host-access-to-the-pages-of-shmem-files.patch
 wasm-kwvirtio-a-virtio-transport-to-the-JavaScript-h.patch
 wasm-kwcam-a-V4L2-camera-fed-by-the-JavaScript-host.patch
+wasm-kwserial-serial-ports-of-the-JavaScript-host.patch
 wasm-add-kw_defconfig.patch

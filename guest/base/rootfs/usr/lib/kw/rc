@@ -12,8 +12,10 @@
 # There is no udev, so this gives the console user's devices the groups
 # and modes udev's rules give them: the framebuffer, DRM's card nodes and
 # /dev/udmabuf to video, input devices to input, sound to audio (0660), /dev/fuse and
-# DRM's render nodes to everyone (0666); by group name, so on a root
-# without that group (the base shell) the device stays root's. The drivers
+# DRM's render nodes to everyone (0666), and the host's serial ports
+# (/dev/ttyACM*) to dialout, but 0666: the images' user is not in dialout;
+# by group name, so on a root without that group (the base shell) the
+# device stays root's. The drivers
 # make these devices at boot; none comes later. It also makes udev's
 # links /dev/fd, /dev/stdin, /dev/stdout and /dev/stderr (bash's <(...)
 # needs /dev/fd), and udev's database entry of the camera (kwcam's
@@ -58,6 +60,7 @@ dev() {
 dev video 660 /dev/fb[0-9]* /dev/dri/card* /dev/udmabuf /dev/video*
 dev input 660 /dev/input/event* /dev/input/mice /dev/input/mouse* /dev/input/js*
 dev audio 660 /dev/dsp* /dev/audio* /dev/mixer* /dev/snd/*
+dev dialout 666 /dev/ttyACM*
 for f in /dev/fuse /dev/dri/renderD*; do [ -e "$f" ] && chmod 666 "$f"; done
 for f in /sys/class/video4linux/video*; do
 	n= d= i=0

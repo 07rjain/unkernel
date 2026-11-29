@@ -346,6 +346,11 @@ if one is called there (js.md). So:
     handler sends it.
   - kwinput: the open/close callbacks update the open mask inside the
     call, which serialises them.
+  - kwserial: startup, shutdown, set_termios, break_ctl and tx_empty. A
+    start_tx, set_mctrl or unthrottle (atomic) on another CPU raises
+    `WASM_IRQ_SERIAL` on CPU 0, whose handler sends the output signals and
+    the bytes waiting in the transmit FIFO; its retry work item runs on CPU
+    0.
   - kwsnd: open, prepare and close send their event through it. Each
     stream's timer (playback, capture) is pinned to CPU 0 (`HRTIMER_MODE_REL_PINNED`). A trigger (atomic) on
     another CPU leaves its start or stop in the stream and queues a work

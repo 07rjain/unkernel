@@ -43,6 +43,7 @@ import { cameraCompressed, type CameraCodec } from "./camera-pixels.ts";
 import { sharedNow } from "./worker-devices.ts";
 import { SharedServer, applyEvdev } from "./worker-shared.ts";
 import { ShmShareServer, type ShmInfo } from "./shm.ts";
+import { serialTransfer, type SerialDown } from "./serial.ts";
 import { VirglGpuBackend, type GpuInit, type GpuLink, type GpuReply, type GpuRequest } from "./gl-gpu.ts";
 import { SnapshotCommitError, awakeTimeout, receivedSnapshot, sentSnapshot, snapshotTransfer, type KernelSnapshot, type SnapshotHoldDecision, type SnapshotOptions } from "./snapshot.ts";
 import { type FromWorker, type ToWorker, type WorkerBootSpec, type WorkerExit, type WorkerPort } from "./worker-protocol.ts";
@@ -298,6 +299,22 @@ export function serveKernel(port: WorkerPort, options: ServeKernelOptions = {}):
 		if (vsockBytes >= 65536 || vsockOut.length >= 64) flushVsock();
 	};
 
+	// kwserial's requests for the owner's ports: one batch per microtask (the kernel's next
+	// suspension), or at once from inside the import past 64 requests or 64 KiB of writes.
+	let serialOut: SerialDown[] = [];
+	let serialBytes = 0;
+	const flushSerial = () => {
+		const ops = serialOut;
+		serialOut = [];
+		serialBytes = 0;
+		if (ops.length) post({ t: "serial", ops }, serialTransfer(ops));
+	};
+	const onSerial = (m: SerialDown) => {
+		if (m.op === "write") serialBytes += m.data.length;
+		if (serialOut.push(m) === 1) queueMicrotask(flushSerial);
+		if (serialBytes >= 65536 || serialOut.length >= 64) flushSerial();
+	};
+
 	const onOutput = (bytes: Uint8Array) => {
 		pending.push(bytes);
 		if (!scheduled) {
@@ -438,6 +455,7 @@ export function serveKernel(port: WorkerPort, options: ServeKernelOptions = {}):
 				// The protocol (VsockHost) runs on the owner; this side passes the packets.
 				vsock: spec.vsock ? { raw: { onPacket: onVsockPacket, onInit: (guestCid, rxMax) => post({ t: "vsock-ready", guestCid, rxMax }), keep: spec.vsockKeep } } : false,
 				shm: !!spec.shm,
+				serial: spec.serial ? { ports: spec.serial, raw: { send: onSerial } } : false,
 				gpu: !!spec.gpu,
 				gpuBackend: spec.gpu === "virgl" ? new VirglGpuBackend(gpuLink, (msg) => post({ t: "log", msg })) : undefined,
 				onOutput,
@@ -494,6 +512,7 @@ export function serveKernel(port: WorkerPort, options: ServeKernelOptions = {}):
 			shared?.detach();
 			flush();
 			flushVsock();
+			flushSerial();
 			// The owner ends the worker when it gets "exit": let every snapshot's result go out
 			// first (one with stop or a commit ends the kernel), then saves in flight commit.
 			// Both waits count awake time, so the timers of a worker frozen in a background
@@ -683,6 +702,9 @@ export function serveKernel(port: WorkerPort, options: ServeKernelOptions = {}):
 			break;
 		case "tunnel-config":
 			tunnel?.configure(msg.config);
+			break;
+		case "serial":
+			if (instance) for (const m of msg.ops) instance.kernel.serial.receive(m);
 			break;
 		case "shm": {
 			// Runs here, where the kernel's memory is: a read copies once and transfers the bytes.

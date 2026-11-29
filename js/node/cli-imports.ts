@@ -10,6 +10,7 @@ export { decodeSnapshot, encodeSnapshot } from "../core/snapshot.ts";
 export { bundledBoot, moduleIsMemory64 } from "../core/kernel.ts";
 export { smpKernelFromBundle } from "../core/kpatch.ts";
 export { NetStack } from "../core/net.ts";
+export { FakeSerialBackend } from "../core/serial.ts";
 export { formatProfile, symbolizeProfile } from "../core/profile.ts";
 export { createImageFromKwsparse, openDisk } from "./disk.ts";
 export { distroFetcher, isCheckout } from "./distro-fetch.ts";

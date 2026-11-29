@@ -129,7 +129,9 @@ with one floor: an image from before kwbox does not boot on a base with it
   user's devices as udev's rules give them (no udev: `/dev/fb*`,
   `/dev/dri/card*` and `/dev/udmabuf` to video, `/dev/input/*` to input, `/dev/dsp*`,
   `/dev/snd/*` to audio, 0660, by group name; `/dev/fuse` and
-  `/dev/dri/renderD*` 0666; the drivers make them at boot, none later),
+  `/dev/dri/renderD*` 0666; the host's serial ports `/dev/ttyACM*` to
+  dialout but 0666, since the images' user is not in dialout; the drivers
+  make them at boot, none later),
   udev's links `/dev/fd`, `/dev/stdin`, `/dev/stdout` and `/dev/stderr`,
   the camera's udev database entry (`/run/udev/data/c81:0` for kwcam's
   `/dev/video0`: what v4l_id and 60-persistent-v4l.rules would give it,

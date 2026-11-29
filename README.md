@@ -267,8 +267,8 @@ Devices are small paravirtual drivers that talk to the JavaScript host:
 user-mode TCP/IP stack in JS), [display, input and
 sound](#display-input-and-sound) (kwfb, kwinput, kwsnd), a
 [camera](#display-input-and-sound) (kwcam, V4L2),
-[vsock](#talk-over-vsock) (kwvsock) and [shared memory](#share-memory)
-(kwshm).
+[vsock](#talk-over-vsock) (kwvsock), [shared memory](#share-memory)
+(kwshm) and [serial ports](#serial-ports) (kwserial).
 
 ### 📊 Benchmarks
 
@@ -566,6 +566,23 @@ memfd that a guest program exported through `/dev/kwshm`. `views()` and
 `readSync()` work where `vm.shm.inPlace` is true: inline, and in worker mode
 with several CPUs and shared memory (cross-origin isolated pages, Node);
 elsewhere `read()` crosses to the kernel's worker.
+
+### Serial ports
+
+```js
+const vm = await createKernel({ serial: true });          // /dev/ttyACM0..3
+const port = await navigator.serial.requestPort();        // Web Serial, in a click handler
+vm.serial.attach(webSerialBackend(port));                 // the first free port: /dev/ttyACM0
+// in the guest: picocom -b 115200 /dev/ttyACM0, esptool, arduino-cli
+```
+
+The guest's tty settings, DTR, RTS and break go to the real port, in order
+with its writes; a speed change while it is open reopens it (Web Serial
+cannot change an open port). Unplugging or `vm.serial.detach(slot)` hangs
+up the program using it. Web Serial is in Chromium-based desktop browsers;
+`FakeSerialBackend` is a loopback for tests (the CLI's `--serial`). The page
+has Connect… in Settings > Display and sound, and a Thonny app (Tools) for
+MicroPython boards (ESP32, Raspberry Pi Pico) on those ports.
 
 ### Display, input and sound
 

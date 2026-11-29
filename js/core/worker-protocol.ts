@@ -19,6 +19,7 @@ import type { SoundEvent, SoundFormat, SoundState } from "./sound.ts";
 import type { CameraFormat } from "./camera.ts";
 import type { CameraCodec } from "./camera-pixels.ts";
 import type { ShmCall, ShmCallResult, ShmInfo, ShmPlace } from "./shm.ts";
+import type { SerialDown, SerialUp } from "./serial.ts";
 import type { GpuInit, GpuReply, GpuRequest } from "./gl-gpu.ts";
 import type { ExitKind } from "./kernel.ts";
 import type { BootProgress, InstanceStats } from "./instance.ts";
@@ -83,6 +84,12 @@ export interface WorkerBootSpec {
 	vsock?: boolean;
 	/** kwshm: the worker's kernel offers it and runs the owner's "shm" calls (the copies happen there). */
 	shm?: boolean;
+	/**
+	 * kwserial: the ports the worker's kernel offers. The ports themselves
+	 * (SerialHost, the backends) are the owner's; "serial" batches carry the
+	 * kernel's requests there and the ports' answers back, in order.
+	 */
+	serial?: number;
 	/**
 	 * virtio-gpu (gpu option): the device model runs in the worker, next to
 	 * the kernel; 2D frames come as the display's. "virgl": with 3D, whose
@@ -179,6 +186,8 @@ export type ToWorker =
 	| { t: "tunnel-config"; config: NetTunnelConfig }
 	/** A kwshm call (shm.ts) for the worker's ShmDevice; answered by "shm-result" with the same rid. */
 	| { t: "shm"; rid: number; call: ShmCall }
+	/** kwserial, the ports' end (the owner's SerialHost) to the kernel's (SerialDevice.receive()), in order. */
+	| { t: "serial"; ops: SerialUp[] }
 	/** virtio-gpu 3D: the renderer's capsets and formats (or why there is none). */
 	| { t: "gpu-init"; init?: GpuInit; error?: string }
 	/** virtio-gpu 3D: the answer to a "gpu" request with that rid (a readback's bytes transferred). */
@@ -258,6 +267,8 @@ export type FromWorker =
 	| { t: "gpu-reset" }
 	/** The kernel's kwvsock started (VsockDevice onInit). */
 	| { t: "vsock-ready"; guestCid: number; rxMax: number }
+	/** kwserial, the kernel's requests (SerialDevice) to the owner's SerialHost.receive(), in order (write data transferred). */
+	| { t: "serial"; ops: SerialDown[] }
 	/**
 	 * The answer to "shm": the result (read's bytes transferred), or the
 	 * ShmError's code and message. After "shm-share", an info result also

@@ -43,7 +43,8 @@ their top):
   `preview.ts` and `preview-ws.ts` (the guest preview's page side),
   `open.ts` (the guest's `open` and `xdg-open`, host commands: a URL on the
   guest's own address in the preview, any other http(s) URL in a new tab,
-  each only after the user confirms), `wayland.ts` and `wayland/` (the guest's Wayland apps: wland
+  each only after the user confirms), `serial.ts` (Web Serial devices on the
+  guest's `/dev/ttyACM0..3`), `wayland.ts` and `wayland/` (the guest's Wayland apps: wland
   on vsock and kwshm), `sw.ts` (the service worker's registration and the
   update check), `profile.ts` (`/profile.html`).
 - The desktop: `wm.ts` (the window manager), `wmsnap.ts` (the tiles'
@@ -413,6 +414,48 @@ deploying the page needs no kernel toolchain.
   no report within 20 s) reloads once on the page's thread
   (`bootUpOnce(..., inline)`, sessionStorage `kw-inline-once`); every
   other way an asked worker can fail ends in `ui.fail`.
+- Serial ports (`serial.ts`, described at its top; js.md, Serial ports):
+  every boot offers the guest `/dev/ttyACM0..3` (`serial: true`, nothing
+  until a program opens one; not one of the session's devices, since a
+  restore does not check it). Settings > Display and sound > Serial ports
+  (`#serial-status`, `#serial-connect`, `#serial-ports` with
+  `#serial-port-N`): Connect… calls `navigator.serial.requestPort()` from
+  the click and attaches the port to the first free ttyACM (a toast names
+  it); a guest program that opens a port with no device (`vm.serial.onWanted()`)
+  gets a toast with a Connect… button for the same chooser (once in 20 s,
+  not while a device is attached); each attached port shows its ttyACM, `USB vvvv:pppp` from
+  `getInfo()` and its use (the guest's speed and framing while open), with
+  Disconnect (detach, a hangup for a program using it, and
+  `SerialPort.forget()`). Once the machine runs, the ports `getPorts()`
+  gives that are plugged in are attached, and navigator.serial's `connect`
+  attaches one plugged in later; unplugging is the SDK's hangup and frees
+  the slot. Without Web Serial (not Chromium-based, an insecure context, a
+  permissions policy without `serial`; `webSerialBlocker()`) the section
+  says why and has no button. The page sends no Permissions-Policy, so
+  `serial` keeps its default allowlist (`self`); COOP/COEP do not affect
+  it. Checked 2026-11-28 on the built server and the dev server with
+  headless Chromium (a scratch script, not in `web/test/`; inline,
+  `?worker=1`, `?cpus=2`): the section, a SerialBackend object of the
+  page's attached through `KW.vm.serial`, bytes through the guest's
+  `/dev/ttyACM0`, detach. `requestPort()` with a real device: by hand only.
+  The GTKTerm app (`apps/tools/gtkterm.ts`, Tools folder) is a serial
+  terminal started on the first ttyACM with a device; not run yet
+  (2026-11-29).
+  The Thonny app (`apps/tools/thonny.ts`, Tools folder, described at its
+  top; Debian, X through xwayland-satellite; `needs.serial`) is for
+  MicroPython boards on these ports (ESP32, Raspberry Pi Pico): its
+  thonny.sh waits until a port has a device (Connect… in Settings), and its
+  kwthonny.py points Thonny's interpreter at one (Thonny lists the four
+  ttyACM ports itself, through pyserial, attached or not); esptool and
+  picocom come with it. Checked 2026-11-29 with a loopback for a board (no REPL, so
+  Thonny gave its connection advice): on the CLI (a fresh data disk, Xvfb
+  in place of the page's X, `--serial`) its packages (137, 88 MB to
+  download) installed in 5.6 min; in the page (headless Chromium, the dev
+  server, a fresh profile, a SerialBackend object attached through
+  `KW.vm.serial` while thonny.sh waited) the tile's install took 8 min,
+  and Thonny's window mapped 8 s after the port was attached, its ESP32
+  interpreter on `/dev/ttyACM0` (open at 115200, DTR and RTS up). The tile
+  is dimmed, with why, on an insecure page. With a board: by hand only.
 - Sound is the SDK's `createAudioOut()` (js.md): an AudioWorklet fed by
   postMessage, because the kernel calls the import from a busy main thread
   (inline); scheduled buffers are the fallback where there is no secure
@@ -808,7 +851,8 @@ deploying the page needs no kernel toolchain.
   open and the hidden `#apps-parked` while not, so their ids (`#opt-*`,
   `#data-status`, `#copy-area`, `#reboot`...) are always in the document.
   Settings: Machine, Distro, Storage (the data disk and its actions),
-  Network (Wisp, the preview), Display and sound (the microphone and the camera too, and the font size),
+  Network (Wisp, the preview), Display and sound (the microphone, the camera, the serial ports and
+  the font size),
   Desktop (DesktopSettings.tsx), Session, Keyboard, About; its footer
   says what changed and has Suspend (`#suspend`, Resume once suspended)
   and Reboot (`#reboot`). System: Overview (a resource monitor: the
@@ -2282,7 +2326,8 @@ page app's open window) has a dot under its tile, and picking it shows
 that window: an app runs once at a time. One being installed has a bar,
 and picking it shows its installer. One the page cannot run
 (`unavailable()`: its `needs`, display, net, sound or wayland, ruled out
-by the page's options, or `packages` that leave out this boot's distro)
+by the page's options, serial by a browser without Web Serial
+(`webSerialBlocker()`), or `packages` that leave out this boot's distro)
 is dimmed, with why. An app with `hidden` set is left out (Browser, which
 opens by itself, among them).
 
