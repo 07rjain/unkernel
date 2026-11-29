@@ -1827,15 +1827,19 @@ parts that are easy to get wrong.
 - `HttpBase` `background` (default: the distro header's, unless
   `prefetch` is false; `false` turns it off; not in the `http` spec):
   `[prefetch, background)`, the image's warm set, fetched once the
-  prefetch has settled, the image has been read from (it is often opened
-  while its kernel still loads) and then neither read nor requested for a
-  second, in
+  prefetch has settled and the guest has first read a chunk in that
+  range (it runs a command whose files are there: Debian's apt; a guest
+  that never does fetches none of it), from its start, in
   sequential streamed pieces of `maxRequest` (4 MiB), one at a time; a
   read waits only for its own chunks of the piece in flight and fetches
   later ones itself, and a piece skips chunks that are already here or
   on their way. Not with Save-Data (`navigator.connection.saveData`).
-  The chunks stay in memory like any other (Debian: about 17 MiB more).
-  `stats`: its end, bytes and state (`waiting` until the boot is quiet).
+  The chunks stay in memory like any other.
+  `stats`: its end, bytes and state (`waiting` until that read).
+  Why not once the boot is quiet: measured 2026-11-29 on unkernel.dev,
+  that made Debian's warm set with apt's `srcpkgcache.bin` (4 to 27 MiB)
+  23 MiB of a first visit's 31.5 MiB, for files most visitors never
+  read; `srcpkgcache.bin` is now out of the warm set (Debian's build.sh).
 - The distro image (`js/core/distro.ts`; `createKernel({ distro })`, the
   CLI's `--distro`): an erofs or ext4 file system labelled kwroot that the
   base initramfs of the bundle (`unkernel.wasm`) mounts under the root
