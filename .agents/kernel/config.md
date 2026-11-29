@@ -72,7 +72,19 @@
   EROFS_FS_ZIP always brings, does not work: erofs maps scattered pages
   with `vm_map_ram`/`vmap`, which VMALLOC_FLAT cannot, so lz4 files read
   as ENOMEM and an lz4 image with big pclusters (`mkfs.erofs -C`) does
-  not mount. microLZMA is off (+21 KB, +8 KB gzip).
+  not mount. microLZMA (EROFS_FS_ZIP_LZMA, which brings XZ_DEC) is on:
+  `mkfs.erofs -zlzma` images mount and read, with 4 KiB and 64 KiB
+  clusters.
+- SQUASHFS for AppImage, snap and live images: xattrs and every
+  compressor the kernel has (zlib, lz4, lzo, xz, zstd; xz and zstd reuse
+  the decompressors erofs brings). Images from `mksquashfs -comp` with
+  each mount and read. With erofs's microLZMA: +61,468 bytes lowered
+  (9,929,148 to 9,990,616), +23,440 gzip -n -9 (3,294,505 to 3,317,945),
+  no new imports, the same RAM available at boot at 2 GiB (2026-11-29,
+  LLVM 22.1.8 and Binaryen 133). BTRFS_FS would add 1.73 MB lowered (621
+  KB gzip; btrfs about 1 MB of code, the zstd compressor it selects 410
+  KB) and 28 ms of boot (the raid6 benchmark 24 ms, the xor speed check
+  4.5 ms); it is off.
 - kwcam (devices.md): MEDIA_SUPPORT, MEDIA_SUPPORT_FILTER with every
   media category off and MEDIA_SUBDRV_AUTOSELECT off, VIDEO_KWCAM (which
   selects VIDEO_DEV and VIDEOBUF2_DMA_CONTIG): the V4L2 core, videobuf2 and
@@ -129,7 +141,6 @@ has moved a lot:
 | KEYS | +64 KB | +24 KB | 4 KiB | keyctl (systemd's other ENOSYS), cryptsetup |
 | VFAT_FS + NLS 437, iso8859-1, utf8 | +92 KB | +35 KB | 20 KiB | FAT images |
 | SWAP + ZRAM (lzo-rle) | +96 KB | +36 KB | 4 KiB | swap for 256 MiB phones; 64 MiB zram swapon worked |
-| SQUASHFS (zlib, xz, zstd; zstd now comes with EROFS) | +156 KB | +56 KB | 16 KiB | AppImage, snap |
 | TLS + CRYPTO_CHACHA20POLY1305 | +181 KB | +66 KB | 40 KiB | kTLS works, but curl, Node, Go, rustls, BoringSSL and busybox wget never use it |
 | IO_URING | +192 KB | +71 KB | 16 KiB | liburing, PostgreSQL |
 | IPV6 | +467 KB | +170 KB | 52 KiB | `::1` ping worked; out of scope for now |
