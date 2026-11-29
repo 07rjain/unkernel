@@ -30,9 +30,9 @@ calls.
 
 Signed-off-by: Pooya Parsa <pooya@pi0.io>
 ---
- arch/wasm/configs/kw_defconfig  | 220 ++++++++++++++++++++++++++++++++
+ arch/wasm/configs/kw_defconfig  | 222 ++++++++++++++++++++++++++++++++
  arch/wasm/configs/kw_smp.config |   4 +
- 2 files changed, 224 insertions(+)
+ 2 files changed, 226 insertions(+)
  create mode 100644 arch/wasm/configs/kw_defconfig
  create mode 100644 arch/wasm/configs/kw_smp.config
 
@@ -40,7 +40,7 @@ diff --git a/arch/wasm/configs/kw_defconfig b/arch/wasm/configs/kw_defconfig
 new file mode 100644
 --- /dev/null
 +++ b/arch/wasm/configs/kw_defconfig
-@@ -0,0 +1,220 @@
+@@ -0,0 +1,222 @@
 +# unkernel: wasm64 kernel, emulated arm64 user mode (kwemu)
 +# CONFIG_LOCALVERSION_AUTO is not set
 +CONFIG_DEFAULT_HOSTNAME="unkernel"
@@ -144,6 +144,8 @@ new file mode 100644
 +CONFIG_NETDEVICES=y
 +# a throwaway interface (ip link add type dummy)
 +CONFIG_DUMMY=y
++# no dummy0 at boot: only the ones asked for (the host's tailscale0)
++CONFIG_DUMMY_NUMDUMMIES=0
 +# /dev/net/tun: openvpn, wireguard-go, tailscale
 +CONFIG_TUN=y
 +# a link into a network namespace (containers, ip netns)

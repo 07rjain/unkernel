@@ -29,8 +29,9 @@
   RAM, 2026-11-14).
 - VPNs and containers: policy routing (IP_ADVANCED_ROUTER with
   IP_MULTIPLE_TABLES: `ip rule`; tailscaled uses its table 52 and falls back
-  to the main table without), VETH and DUMMY (built in, so a `dummy0` link
-  exists at boot); together +64 KB raw, +24 KB gzip, 20 KiB RAM, no new
+  to the main table without), VETH and DUMMY (built in, with DUMMY_NUMDUMMIES=0 so
+  no `dummy0` link exists at boot: `ip link add NAME type dummy` makes one,
+  as the SDK does for `tailscale0`); together +64 KB raw, +24 KB gzip, 20 KiB RAM, no new
   imports (2026-11-17). tailscaled runs on `/dev/net/tun` with
   `tailscale up --netfilter-mode=off` over relayed (DERP)
   connections; direct connections over UDP are untested.
