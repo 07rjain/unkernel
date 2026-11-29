@@ -8,7 +8,7 @@ terminals ([wterm](https://wterm.dev/); more sessions over vsock) are
 tabs of Terminal windows; the guest's display, the guest preview
 (Browser), Settings and System, an app's installer and the guest's
 Wayland apps are windows too. Built with React and Tailwind (v4, a dark
-theme after Vercel's Geist), Vite (client) and Nitro (server and route
+and a light theme after Vercel's Geist), Vite (client) and Nitro (server and route
 rules), on the SDK from source. The top-level README.md describes it for
 users.
 
@@ -310,9 +310,11 @@ deploying the page needs no kernel toolchain.
   8 px, for the window's round bottom corners, which the Dock would run into.
   In a home screen app (standalone) `App.tsx` sizes `#app` to the layout viewport's height
   unless the keyboard is up (the visual viewport can stay short after it closed). The
-  status bar style is `black`, not `black-translucent`: with that, iOS 26+ makes the
+  status bar style is `black`, or `default` (white) in the light theme (index.html's
+  first script and ui.ts `showTheme()`), never `black-translucent`: with that, iOS 26+ makes the
   viewport shorter than the screen by the status bar and shows nothing below it (WebKit
-  bug 301108). iOS reads the style when the app is added to the home screen.
+  bug 301108). iOS reads the style when the app is added to the home screen, so the bar
+  keeps the theme shown then.
 - The tab's title is `<mark> unkernel`: one character for the machine's
   state (ui.ts `titleMark()`, from the store's state, label and
   `suspended`, set in the store's listener, so synchronously with each
@@ -415,6 +417,54 @@ deploying the page needs no kernel toolchain.
   postMessage, because the kernel calls the import from a busy main thread
   (inline); scheduled buffers are the fallback where there is no secure
   context. On the page itself it is checked by hand only.
+- The microphone (Settings, Display and sound: Microphone, `#opt-mic`;
+  `?mic=0` turns it off, saved only then; it needs Sound, and `?sound=0`
+  turns it off too) is the SDK's `createAudioIn()` (js.md) as the sound
+  card's capture source: the guest has `/dev/snd/pcmC0D0c` from boot, but
+  the browser asks for the microphone only when a program starts
+  recording, and lets it go when the program closes the device (or the
+  machine stops: Suspend, Reboot); the
+  guest records silence until it is granted, and after a refusal (asked
+  again at the next open). Its worklet writes the capture ring (the page
+  is cross-origin isolated). `node test/mic-check.mjs` (the dev server on
+  port 8093, headless Chromium with a fake microphone playing a 440 Hz
+  tone) records it with kwrec and `/dev/dsp` in worker mode, worker mode
+  with `?shared=0` and inline.
+- The camera (Settings, Display and sound: Camera, `#opt-cam`; `?cam=0`
+  turns it off, saved only then) is the SDK's `createCamera()` (js.md) as
+  the kernel's camera source: the guest has `/dev/video0` (kwcam) from
+  boot, but the browser asks for the camera only when a program starts
+  streaming, and lets it go (the tracks stop, its indicator goes off) at
+  STREAMOFF, when the program closes the device or when the machine
+  stops; the guest gets black
+  frames until it is granted, and after a refusal (asked again at the next
+  start). A resumed session keeps the camera it was saved with (as kwshm;
+  Suspend and resume; one saved with H.264 offered resumes only where the
+  browser's encoder makes it again). In worker mode its frames reach the kernel through
+  the frame mailbox (the page is cross-origin isolated), with `?shared=0`
+  as messages. Where the browser's `VideoEncoder` makes H.264 at kwcam's
+  three sizes (probed before the boot), the guest is offered H.264 too:
+  the browser encodes the camera, the guest copies the stream (`ffmpeg -f
+  v4l2 -input_format h264 -i /dev/video0 -c:v copy out.mkv`), black frames
+  through the same encoder until the camera is granted, tagged with the
+  camera's colour space as the page last saw it (localStorage
+  `kw.camera-colour`, from createCamera's `onColorSpace`), so the stream's
+  SPS stays the same when the camera starts; its chunks go
+  through the chunk ring (js.md, Compressed camera streams). Headless
+  Chromium 151 here has OpenH264 (software only, no-preference;
+  2026-11-29). `node test/camera-check.mjs` (the dev server on port 8094,
+  headless Chromium's fake camera) streams it with kwcap in YUYV, NV12 and
+  I420 in worker mode, worker mode with `?shared=0`, inline, inline without
+  MediaStreamTrackProcessor (a `<video>` element's frames as VideoFrames)
+  and inline without MediaStreamTrackProcessor and VideoFrame (the `<video>`
+  and canvas path of other browsers), and, but in the last, H.264: 45
+  chunks copied in the guest, then decoded by the page's VideoDecoder
+  (Chromium's fake camera gives 20 fps for 30 asked; the raw formats and
+  the H.264 stream repeat frames), every SPS of that stream with the same
+  colour description through the switch from black to the camera. Both checks start Chromium with
+  `--disable-dev-shm-usage`: a container's 64 MiB `/dev/shm` runs out by
+  the second page load, and the kernel worker's script then fails with
+  `net::ERR_INSUFFICIENT_RESOURCES` (2026-11-29).
 - Every response carries COOP/COEP. A secure context is therefore
   cross-origin isolated, which worker mode's shared transport needs (the
   kernel's own memory is not shared). Anything cross-origin that the page
@@ -432,7 +482,15 @@ deploying the page needs no kernel toolchain.
   script, where it does too; the Ubuntu app's tarball is the page's own
   fetch of /ubuntu, VLC's libraries of /ports; `?routes=0` sends the guest's
   through Wisp too). A page served from an origin outside the
-  Wisp server's allow list needs its own Wisp server (js.md). A `ws://`
+  Wisp server's allow list needs its own Wisp server (js.md): built with
+  `KW_WISP=<url>[,<url>...]` (`vite.config.ts` defines `__KW_WISP__`,
+  which `net.ts` makes `DEFAULT_WISP_SERVERS`; a relative URL such as
+  `/wisp/` is on the page's own origin, `ws:` or `wss:` as the page is
+  `http:` or `https:`), or loaded with `?wisp=`, which overrides it.
+  Without `KW_WISP` the default is the project's server. Debian's route
+  (mirror.unkernel.dev/deb) answered another origin with
+  `Access-Control-Allow-Origin: *` (2026-11-28), so apt needs no build
+  setting of its own. A `ws://`
   server is blocked as mixed content on an `https://` page.
 - Tailscale (`?tailscale=1`, off by default; Settings, Network;
   `tailscale.ts`, described at its top): the network becomes a spec with
@@ -634,7 +692,7 @@ deploying the page needs no kernel toolchain.
   (`winmenu.tsx` `windowItems()`, the same items as the top bar's app
   menu). The tiles scroll sideways when they do not fit.
 - Top bar (`TopBar.tsx`, `#topbar`): no background over the wallpaper,
-  nearly black while a maximized window is shown (`data-dark`) and in
+  nearly opaque while a maximized window is shown (`data-dark`) and in
   compact mode. The current app, one control (its icon, as
   on its Dock tile, the focused window's `meta` title, then its own title
   in a quieter tone; unkernel's mark and "Desktop" with none), a menu of
@@ -724,7 +782,7 @@ deploying the page needs no kernel toolchain.
   open and the hidden `#apps-parked` while not, so their ids (`#opt-*`,
   `#data-status`, `#copy-area`, `#reboot`...) are always in the document.
   Settings: Machine, Distro, Storage (the data disk and its actions),
-  Network (Wisp, the preview), Display and sound (and the font size),
+  Network (Wisp, the preview), Display and sound (the microphone and the camera too, and the font size),
   Desktop (DesktopSettings.tsx), Session, Keyboard, About; its footer
   says what changed and has Suspend (`#suspend`, Resume once suspended)
   and Reboot (`#reboot`). System: Overview (a resource monitor: the
@@ -1827,8 +1885,9 @@ deletes it: the fresh boot changes the disk; autosuspend.ts
   kernel URL (a hashed asset: another release cannot
   resume), the distro image's URL (`meta.distro`; a build's names its
   content, so another build of the same distro cannot resume) and the device
-  options (Display, Sound, Network, Data disk) are
-  as saved, and inline when `snapshotDiskMismatch()` passes on the opened
+  options (Display, Sound, Microphone, Network, Data disk) are
+  as saved (the camera and kwshm follow the session's instead:
+  `sessionDevicesFor()`), and inline when `snapshotDiskMismatch()` passes on the opened
   data disk. A disk that changed makes the session useless, so it is
   deleted then. In worker mode the worker checks the disk; a tab without
   the disk lock is not offered it. Any refusal (a disk, a device, another

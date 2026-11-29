@@ -177,15 +177,15 @@ parts that are easy to get wrong.
   snapshot, when a task does not park (the error names it), when block,
   net, vsock or shm queues are not empty at that point, or a 9p request
   is in flight (`VsockDevice.blocker()`), and while a mount or unmount
-  runs (`MountTable.snapshotBlocker()`; in worker mode while anything is
-  mounted, Host file systems below).
+  runs (`MountTable.snapshotBlocker()`; in worker mode also while anything
+  is mounted, unless the snapshot has `commit`: Host file systems below).
   `createKernel({ restore })` checks the CPU count
   (`snapshotCpuMismatch()`: every task resumes on the CPU it ran on, so a
   snapshot needs exactly its own count; `cpus` defaults to the
   snapshot's, which also picks the bundle's SMP kernel, and a platform
   that gives fewer CPUs rejects in `Kernel.boot()`), the disks
   (`snapshotDiskMismatch()`) and the devices (`snapshotDeviceMismatch()`:
-  display, sound, vsock, shm, network and gpu each configured as when saved,
+  display, sound, soundIn, camera, vsock, shm, network and gpu each configured as when saved,
   the network with the same MAC, since the restored kernel has exactly the
   drivers it had); a mismatch rejects naming it, with no fallback. A UP
   snapshot on the SMP kernel or the reverse fails the fingerprint check.
@@ -249,6 +249,17 @@ parts that are easy to get wrong.
   - sound: the stream state; the restore replays open, prepare and start
     to the sink. The kernel's timer goes on on the guest's clock, which
     the restore continues.
+  - soundIn: the capture stream's state, replayed to the source the same
+    way (a page's microphone is asked for again if a program was
+    recording).
+  - camera: the running stream (format, size, rate; for H.264 its bitrate
+    and key interval) and the compressed formats the kernel offers,
+    replayed to the source as a start (a page's camera is asked for again
+    if a program was streaming; an H.264 stream gets a new encoder, so the
+    guest's next chunk is a key frame); the kernel's frame timer goes on
+    on the guest's clock. A restore is refused when the source does not
+    make a compressed format the snapshot's kernel offers
+    (`CameraHost.restoreMismatch()`, in `Kernel.boot()`).
   - shm: the exports and their page runs (the kernel keeps the pages
     held), so `openId()` works again; exports the old host opened stay
     held in the kernel until closed by id.
@@ -273,11 +284,12 @@ parts that are easy to get wrong.
   `test/api.test.ts` restores glimmer mid-test (picture, open devices,
   stream, a key) and a machine with network and vsock (old sessions end;
   wget, exec() and fetch() work after).
-- Host file systems in snapshots (inline only; mounts.ts, 9p.ts): the 9p
-  server runs on the kernel's thread, so `VsockDevice.saveState()` saves
-  the mounts at the snapshot point (`VsockSnapshot.mounts`:
-  `MountTable.save()`). Every guest task is parked and a 9p request holds
-  its task (killable wait) until answered, so the sessions are quiet
+- Host file systems in snapshots (mounts.ts, 9p.ts; in worker mode with
+  `commit`, below): inline the 9p server runs on the kernel's thread, so
+  `VsockDevice.saveState()` saves the mounts at the snapshot point
+  (`VsockSnapshot.mounts`: `MountTable.save()`). Every guest task is
+  parked and a 9p request holds its task (killable wait) until answered,
+  so the sessions are quiet
   there; one that is not (`MountTable.snapshotBusy()`, through
   `VsockDevice.hostBusy`) makes the snapshot point busy. Per mount: its
   path, read-only flag, export name, the vsock connection's ports and
@@ -286,10 +298,12 @@ parts that are easy to get wrong.
   listing being read). The files are not copied: `createKernel({
   restore, mounts })` must give a file system for each saved path,
   read-only as saved (`snapshotMountMismatch()`, checked before boot;
-  worker mode and `vsock.raw` refuse such a snapshot). Before the kernel
+  `vsock.raw` refuses such a snapshot). Before the kernel
   runs, `MountTable.restore()` serves each under the saved name on the
   connection `VsockHost.adopt()` takes over, opens the open files again
-  by path (`Session.restore()`) and sets `VsockDevice.keep`; other given
+  by path (`Session.restore()`) and sets `VsockDevice.keep` (in worker
+  mode on the owner, before it posts "boot": `WorkerBootSpec.vsockKeep`
+  reaches the worker's device through its `vsock.raw.keep`); other given
   mounts are mounted once the kernel runs. A file gone, another file now
   (another qid.path), unlinked or replaced by the guest while open
   (`Fid.orphan`; also when a hard link still names it, since the restore
@@ -303,7 +317,7 @@ parts that are easy to get wrong.
   mount, and a MemoryFs mount, across a restore.
 - Any host that instantiates the kernel itself must provide the three
   `unkernel.kw_host_jit_*` imports (caps returning 0 is enough), and the
-  display, input, sound, vsock, shm and virtio imports (kernel/devices.md;
+  display, input, sound, camera, vsock, shm and virtio imports (kernel/devices.md;
   `_init` returning -1 is enough, `wasm_driver_virtio_init` 0, as `test/wasi-node.ts` does, which also answers
   `wasm_driver_vsock_keep` with 0). `Kernel.imports()`
   fills a missing import with a stub that throws when called, so an old
@@ -316,6 +330,162 @@ parts that are easy to get wrong.
   `onChunk` returns the frames the sink has queued, which the guest sees
   as delay. The CLI's `--display`, `--sound`, `--sound-wav` and the
   `--input` tokens are the test hooks (`--help`).
+- Capture (`soundIn`, a `SoundSource`, sound.ts; it implies the card):
+  mono samples in [-1, 1] (a stereo stream gets each on both channels,
+  U8 or S16_LE as the stream asks), pulled with `read(out, rate)` from inside the
+  kernel's read import, or written by the source into the capture ring
+  it gets with `onRing()` (`sound-in-ring.ts`, described at its top: mono
+  Float32, one producer; the kernel's side sets its rate while a stream
+  runs and paces what it delivers: it waits for `CAPTURE_TARGET_S` after
+  a start and after running dry, and drops the oldest above
+  `CAPTURE_MAX_S`). What the source does not have, the kernel fills with
+  silence. Inline, a source with `onRing` gets a ring where shared memory
+  works (Node, a cross-origin isolated page) and the import reads it
+  there. The CLI's `--sound-in-wav FILE` and `--sound-in` (a 440 Hz
+  tone) are the test hooks; `test/api.test.ts` records a known signal
+  with kwrec (`guest/src/test/kwrec.c`, ALSA's ioctls) and `/dev/dsp`:
+  sample for sample from a `read()` source inline; in worker mode (shared
+  and messages) and from a producer on its own clock (`onRing`) as
+  stretches of the signal in order (under the test's load the owner's
+  thread, which pulls a `read()` source, runs late, which gives silence or
+  skips; the `onRing` producer runs on a thread of its own, as a worklet
+  does); and across a snapshot. A capture still open when the kernel ends
+  closes at the source (`SoundHost.closeCapture()`, and the owner's
+  `SoundInBridge` in worker mode), as the camera stops, so a page's
+  microphone goes off at a Suspend or Reboot.
+- `createAudioIn()` (`js/web/audio-in.ts`, described at its top; exported by
+  `js/web.ts`, used by the page) is the microphone source: getUserMedia
+  (`js/web/user-media.ts`, shared with other devices that read the user's
+  media) at the guest's first capture start only, an AudioContext at the
+  stream's rate and a capture worklet (`CAPTURE_WORKLET`, a string) that
+  writes the ring, or posts chunks without shared memory; the tracks stop
+  when the guest closes the device or the kernel ends. `test/audio-in.test.ts` (in `pnpm
+  test:audio`) runs the worklet and the source on stand-ins;
+  `node test/mic-check.mjs` records Chromium's fake microphone on the page.
+- Camera (`camera`, a `CameraSource`, camera.ts; kernel/devices.md,
+  kwcam): `onStream(format | null, chunks?)` at the guest's STREAMON and STREAMOFF
+  (or close, or the kernel's end), and `read(out, format)`, pulled from
+  inside the kernel's frame import at the stream's rate, which writes the
+  current frame in the stream's format and size (`camera-pixels.ts`: I420,
+  NV12 and YUYV, BT.601 limited range, the conversions from RGBA and 4:2:0, the
+  test pattern) or returns false, and the kernel delivers a black frame.
+  `true` gives black frames. Inline `out` is the guest's buffer in kernel
+  memory. With the va option too, `CameraFrameStore` (camera.ts, on the
+  source's thread, with the VA host) gives each frame an id (16 random
+  bytes) that the frame import writes into the kernel's record of the
+  buffer, and, once a VA-API driver has named a frame in the stream, keeps
+  the NV12 frames given to the guest (its own copies, the 16 newest) and
+  the newest one's VideoFrame from `lastFrame()` (optional on a source:
+  the VideoFrame whose planes the last `read()` wrote exactly), so the
+  encoder takes a camera buffer's frame without its pixels (va.md, Camera
+  to encoder); a stream's start or stop forgets them. No va option, YUYV or
+  I420, or a camera that is `true`: no ids, nothing kept. The CLI's `--camera` (`patternSource()`: scrolling bars and the
+  frame number; `--camera=h264` also H.264, below) is the test hook; `test/api.test.ts` streams it with kwcap
+  (`guest/src/test/kwcap.c`, V4L2 MMAP and read()) in YUYV, NV12 and I420,
+  inline and in worker mode (shared and messages): every frame is one the
+  source made, bit for bit (inline in order, one each; in a worker the
+  owner's clock may give one twice or skip one), at no more than the
+  stream's rate; black frames without a source; and a restore while
+  streaming. `test/camera.test.ts` (`pnpm test:camera`) checks the
+  conversions, the mailbox, the imports and `createCamera()` on
+  stand-ins; `test/va-camera.test.ts` (in `pnpm test:va`) the store, the
+  ids through the import and the mailbox, and the encoder's input.
+- Compressed camera streams (H.264; camera.ts and camera-chunks.ts,
+  described at their tops): a source that encodes says so in
+  `compressed` (read at the kernel's camera init, after `prepare()`,
+  which `createKernel()` awaits for at most 3 s before the boot, inline
+  and on the owner in worker mode, so a page can probe its encoder), and
+  only then does kwcam offer the format (the init's bits). At a
+  compressed start `onStream()` gets a `CameraChunkSink`: the source
+  pushes Annex B access units as its encoder gives them (`push(data, key,
+  at?)`, `at` the capture time on `CHUNK_CLOCK`), a key frame with SPS and
+  PPS first, no B-frames; `keyFrame()` asks it for a key frame (the
+  guest's FORCE_KEY_FRAME, or chunks dropped), `onControls(format)` gives
+  the guest's new bitrate or key interval. Every chunk reaches the guest
+  once, in order: a CameraChunkQueue on the kernel's thread (inline), in
+  worker mode the chunk ring (a SharedArrayBuffer of 4 MiB, records that
+  never wrap, the stream's generation in each; made only for a source
+  with `compressed`) or "camera-chunk" messages into a queue on the
+  worker; "camera-key" and "camera-controls" go back as messages. The
+  drop rules (ChunkGate): a stream starts at a key frame; more than 32
+  chunks or 4 MiB waiting (a guest that does not take them), or a chunk
+  larger than the guest's buffers, drops it and everything after it up
+  to the next key frame, which is asked for (again when a key frame is
+  dropped, at most every 200 ms); the newest are dropped, what waits is
+  delivered. The frame import writes the chunk, its flags and age into
+  the kernel's `struct kwcam_chunk`, or answers 0; stats: `camera.chunks`
+  (pushed, key frames, delivered, dropped, too large). The CLI's
+  `--camera=h264` is `patternSource({ h264: true })`: camera-h264.ts
+  H264Pattern, a valid Constrained Baseline stream made without an
+  encoder (grey, the frame number and a moving block in I_PCM macroblocks,
+  the rest skipped; any size), frames by the clock (a late timer gives the
+  ones it missed, each with its capture time), a key frame every key
+  interval and when asked. `test/api.test.ts` streams it with `kwcap
+  h264` inline and in worker mode (shared and messages): every chunk the
+  source's, bit for bit, with its size and key flag, in order, once;
+  key frames where the GOP control and a forced key frame put them;
+  read(); a stall of the guest that drops chunks only up to a key frame;
+  and a restore mid-stream that goes on at the new source's key frame
+  (a source without H.264 refused). `test/camera-h264.test.ts` (in `pnpm
+  test:camera`) checks the stream, the Annex B helpers, the queue and the
+  ring, CameraHost's compressed import, the encoder driver and
+  `createCamera()`'s H.264 on WebCodecs stand-ins.
+- `createCamera()` (`js/web/camera.ts`, described at its top; exported by
+  `js/web.ts`, used by the page) is the browser's camera: getUserMedia
+  (`user-media.ts`) at the guest's STREAMON only, with the stream's size
+  and rate as ideal constraints; frames from MediaStreamTrackProcessor
+  where there is one (Chromium), else a `<video>` element with
+  requestVideoFrameCallback (or a timer) and `new VideoFrame(video)` where
+  WebCodecs exists. A 4:2:0 frame of the stream's size is copied out with
+  `VideoFrame.copyTo()`: straight into the guest's layout where it is the
+  stream's format (an I420 frame into I420, NV12 into NV12: no repack),
+  else repacked (NV12's chroma split for I420, I420's interleaved for NV12,
+  either to YUYV); anything else is drawn into a canvas
+  of the stream's size (cropped from the centre to its aspect) and
+  converted from RGBA. The planes are copied as they are, whatever the
+  frame's colour space (a BT.709 camera's pixels reach the guest, which
+  kwcam tells BT.601). At most one frame per interval is converted;
+  `read()` copies the newest. The tracks stop at STREAMOFF. A refusal or
+  no camera gives black frames (asked again at the next start). H.264
+  (`camera-encoder.ts`, described at its top; `h264: false` turns it off):
+  created, the camera probes `VideoEncoder.isConfigSupported` at kwcam's
+  three sizes (Constrained Baseline, Main, High; prefer-hardware, then
+  no-preference) and offers H.264 (`compressed`) only where every size
+  has a configuration; an H.264 stream gets a `CameraEncoder` that the
+  track's VideoFrames go to from either path, unconverted (wrapped with
+  the stream's timestamps; one of another size drawn into the stream's,
+  cropped from the centre), `latencyMode: "realtime"`, `avc: { format:
+  "annexb" }`, the codec string at the level the size, rate and bitrate
+  need; black frames through the same encoder at the stream's rate until
+  the camera runs (asking, refused, none, the track ended or stalled for
+  a second), the first camera frame then at once and a key frame; while it
+  runs, a frame the camera is late with (none three quarters of an
+  interval past its time: warming up, slower than the stream, a busy
+  page) is its last frame again (`repeated`), so chunks come at the
+  stream's rate from STREAMON on (the timer ticks four times an interval;
+  a repeat waits 1.75 intervals after the frame before it at most). Black
+  frames are tagged with the camera's colour space as last seen (any
+  stream of this camera, or the `colorSpace` option; `onColorSpace` hears
+  a new one, which the page keeps, web.md), BT.709 limited before any
+  (`DEFAULT_COLOUR`), Y 0 for full range: Chromium's encoder writes each
+  frame's colour space into the SPS's VUI and starts a new SPS (a key
+  frame, asked for or not) where it changes (OpenH264 in Chromium 151,
+  2026-11-29), which made a stream's SPS change when the camera started
+  (smpte170m black, BT.709 on a Mac's camera: ffmpeg's `-c:v copy` took
+  whichever came first, mpv reconfigured its VO mid-stream); a camera of
+  another colour space than the one known changes it once, at its first
+  frame; a key
+  frame every key interval and when asked; a key frame without SPS and
+  PPS gets the last ones; an encoder error or reclamation makes a new one
+  (a failed configuration the next rung; after three failures in a row a
+  second's pause), what it held lost and the stream going on at a key
+  frame. Each chunk's capture time is its frame's timestamp.
+  `currentFrame()` is the newest VideoFrame (the camera's: clone it to
+  keep it). `lastFrame()` is the VideoFrame the last `read()`'s pixels
+  were copied from plane for plane (a 4:2:0 frame of the stream's size),
+  for the VA-API encoder's camera path (va.md); the camera keeps a clone of
+  each converted frame for it only once it was asked for. `node test/camera-check.mjs` streams Chromium's
+  fake camera on the page.
 - `createAudioOut()` (`js/web/audio.ts`, described at its top; exported by
   `js/web.ts`, used by the page) is the Web Audio sink. It creates no
   AudioContext before the page may start sound, and holds what plays until
@@ -332,7 +502,7 @@ parts that are easy to get wrong.
 ## Worker mode (`createKernel({ worker: true })`)
 
 - Works on Node and in browsers, with disks, network, display, evdev,
-  sound, vsock and shm. Owner side `js/core/worker-host.ts`
+  sound, the camera, vsock and shm. Owner side `js/core/worker-host.ts`
   (`WorkerKernel`), worker side `js/core/worker-serve.ts` (`serveKernel()`,
   which calls `createKernelOn()`, so defaults, progress and errors match
   inline mode), messages `js/core/worker-protocol.ts`; all universal, no
@@ -407,9 +577,17 @@ parts that are easy to get wrong.
   write the store; `exportDisk(i)` returns `CowDisk.exportParts()`.
 - Snapshots in worker mode: `WorkerKernel.snapshot()` checks the mounts
   here (the 9p servers run on the owner, which the worker's snapshot
-  point cannot save, so it refuses while anything is mounted) and posts
-  `snapshot`; the worker
-  runs `KernelInstance.snapshot()` and answers `snapshot-result` with the
+  point cannot save, so it refuses while anything is mounted unless the
+  snapshot has `commit`) and posts `snapshot`. With `commit` the owner
+  saves the mounts in `#commitHeld()`, while the kernel waits at its
+  consistent point: the guest's side is quiet there, and the owner's is
+  unless a request is unanswered (`MountTable.snapshotBusy()`) or packets
+  it sent have not reached the kernel yet (the worker counts those it
+  delivered, `snapshot-held`'s `vsockIn`, against the owner's count);
+  either fails the commit, and the kernel goes on (a SnapshotCommitError,
+  as a busy snapshot point inline). `test/api.test.ts` saves a held open
+  file and resumes it in a worker. The worker runs
+  `KernelInstance.snapshot()` and answers `snapshot-result` with the
   memory transferred (no second copy; shared from 2 GiB). Every `snapshot` is answered before
   `exit`: the exit waits for the snapshots in progress (at most 60 s of
   awake time, `awakeTimeout()`), answers any still open as failed, then
@@ -489,8 +667,27 @@ parts that are easy to get wrong.
   the ring as well as a "sound-state" message, with one number: the owner
   delivers `onState` where the record sits among the chunks, so a sink
   sees states and PCM in the kernel's order. A full ring drops the newest
-  PCM and the owner logs it. The guest's vsock packets and the
-  other shm calls stay messages.
+  PCM and the owner logs it. Capture goes the other way through the
+  capture ring (`sound-in-ring.ts`), read by the worker's kernel in its
+  import and written by the owner's source (`onRing`: from a worklet) or
+  by `SoundInBridge` (worker-devices.ts), which pulls a source's `read()`
+  every 10 ms while the guest records, 100 ms ahead; `shared: false`
+  posts "sound-in-pcm" messages paced by the owner's clock instead.
+  Camera frames go through the frame mailbox (camera.ts CameraFrames: a
+  triple buffer of three 1280x720 YUYV slots, 5.3 MiB, made only for a
+  source with `read()`): `CameraBridge` (worker-devices.ts) pulls the
+  source at the stream's rate on the owner and publishes each frame; the
+  worker's frame import copies the newest one of the running stream
+  ("camera-state" numbers the starts) into the guest's buffer; `shared:
+  false` posts "camera-frame" messages (transferred) instead, of which the
+  worker keeps the newest. Each slot (header words 16 to 27) and message
+  carries the frame's id from the owner's CameraFrameStore, which the
+  worker's import writes for the kernel. A compressed stream's chunks go
+  through the chunk ring instead (camera-chunks.ts, made only for a
+  source with `compressed`; written by `CameraBridge`'s sink with the drop
+  rules, read in order by the worker's frame import), with `shared: false`
+  as "camera-chunk" messages into the worker's queue. The guest's vsock
+  packets and the other shm calls stay messages.
   With more than one CPU, console output comes through a SharedArrayBuffer
   of its own, the console ring (CPU threads, below), sent in the boot spec
   as `console`.
@@ -538,8 +735,9 @@ parts that are easy to get wrong.
 
 - An SMP kernel (kernel/smp.md) imports `wasm_init_flag`,
   `wasm_cpu_count` and `wasm_cpu_start`. `CreateKernelOptions.cpus` (CLI
-  `--cpus N`, which implies `--worker`; `WorkerBootSpec.cpus`) sets how many
-  CPUs `Kernel` offers. A UP kernel ignores it with a log line, so does a
+  `--cpus N`, which implies `--worker` and warns above
+  `os.availableParallelism()`; `WorkerBootSpec.cpus`) sets how many CPUs
+  `Kernel` offers. A UP kernel ignores it with a log line, so does a
   platform without `Platform.spawnCpu` or one whose `Platform.whyNoCpus()`
   gives a reason for the kernel's thread (browsers: below);
   `stats().cpus` says how many it got. The memory is shared (the
@@ -1788,8 +1986,9 @@ parts that are easy to get wrong.
   pipelined requests answered in order) that answers with `fetch()`: a
   string route rewrites the prefix (`http://HOST/p` to `BASE/p`) and
   forwards only Range, If-Range, If-Modified-Since and If-None-Match, a
-  function route gets a `Request`. Other ports on those addresses, and UDP
-  to them, are refused; everything else goes to `inner` (`udp` only when
+  function route gets a `Request`. Other ports on those addresses (https)
+  go to `inner` by the route's name (refused without an `inner`), UDP to
+  them is refused, and everything else goes to `inner` (`udp` only when
   `inner` has it). In a browser the target's CORS must allow those
   four headers, and one that
   compresses must expose Content-Encoding (the answer is then chunked;

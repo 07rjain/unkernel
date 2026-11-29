@@ -8,6 +8,7 @@
 import { chmodSync, existsSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import * as nodeModule from "node:module";
 import { createServer, type Server, type Socket } from "node:net";
+import { availableParallelism } from "node:os";
 import { fileURLToPath } from "node:url";
 import path from "node:path";
 import type { BlockDevice } from "./core/block.ts";
@@ -31,7 +32,7 @@ import type { FetchDistroProgress } from "./node/distro-fetch.ts";
 // 2026-11-22). Not in the SDK: only this entry turns it on.
 nodeModule.enableCompileCache?.();
 const {
-	BTN_LEFT, BTN_MIDDLE, BTN_RIGHT, KernelInstance, NetStack, bundledBoot, cliSound, createImageFromKwsparse, createKernelOn,
+	BTN_LEFT, BTN_MIDDLE, BTN_RIGHT, KernelInstance, NetStack, bundledBoot, cliCamera, cliSound, cliSoundIn, createImageFromKwsparse, createKernelOn,
 	decodeSnapshot, directBackend, distroFetcher, domCodeToLinux, encodeSnapshot, formatProfile, frameToPpm, isCheckout,
 	moduleIsMemory64, nodeFs, nodePlatform, openDisk, serveWasiPrograms, smpKernelFromBundle, symbolizeProfile, tailscaleArgs, wispBackend,
 } = await import("./node/cli-imports.ts");
@@ -51,7 +52,7 @@ const USAGE = `Usage: unkernel [kernel.wasm | --kernel kernel.wasm] [--distro al
        [--no-net | --net-wisp URL] [--net-mtu N] [--no-jit] [--display[=WxH[@DPI]]] [--gpu]
        [--tailscale] [--tailscale-authkey KEY] [--tailscale-state FILE] [--tailscale-login-server URL]
        [--tailscale-hostname NAME] [--tailscale-accept-routes] [--tailscale-rewrite]
-       [--sound | --sound-wav FILE] [--no-vsock] [--shm] [--worker[=shared|messages]] [--cpus N]
+       [--sound | --sound-wav FILE] [--sound-in | --sound-in-wav FILE] [--camera[=h264]] [--no-vsock] [--shm] [--worker[=shared|messages]] [--cpus N]
        [--mount HOSTDIR:GUESTPATH[:ro]]... [--forward HOSTPORT:GUESTPORT]... [--wasi]
        [--restore FILE]
 
@@ -154,7 +155,9 @@ everything else is messages either way.
 N CPUs, each another instance of the kernel in its own thread on a shared
 memory, each with its own JIT; it implies --worker, and --stats prints the
 JIT counters per CPU. A UP kernel runs on one CPU (a log line says so). An SMP kernel has every device
-(their host side and their I/O stay with CPU 0) and snapshots.
+(their host side and their I/O stay with CPU 0) and snapshots. More CPUs than
+the host has threads (os.availableParallelism()) boot with a warning: the CPUs
+take turns, and waits for another CPU (IPIs, TLB shootdowns) get slow.
 
 --display gives the guest a display: /dev/fb0 (kwfb, 32 bpp XRGB8888), whose
 memory exists while a program has it open; 640x480, or --display=WxH (the
@@ -178,11 +181,29 @@ framebuffer on its scanout the display shows that instead of /dev/fb0's
 pixels; its size is --display's (implied, 640x480 by default).
 
 --sound-wav FILE gives the guest a sound card (kwsnd: ALSA hw:0,0, i.e.
-/dev/snd/pcmC0D0p, and OSS /dev/dsp; playback only) and writes what it plays
-to FILE as a WAV, in the format of the first stream (later ones are
-converted; gaps are not recorded). --sound gives the card and drops the
-output. Without either there is no sound card. Try glimmer --test (with
---display: a 3 s test signal) or the game, glimmer, in the guest.
+/dev/snd/pcmC0D0p, and OSS /dev/dsp) and writes what it plays to FILE as a
+WAV, in the format of the first stream (later ones are converted; gaps are
+not recorded). --sound gives the card and drops the output. Without either
+there is no sound card. Try glimmer --test (with --display: a 3 s test
+signal) or the game, glimmer, in the guest.
+
+--sound-in-wav FILE gives the card a capture source (hw:0,0 capture, i.e.
+/dev/snd/pcmC0D0c, and reads of /dev/dsp; implies the card): the guest
+records FILE (a PCM WAV, 8 or 16 bit, mixed to mono, resampled to the
+program's rate), once from the first capture on, then silence. --sound-in
+records a 440 Hz tone instead. Try arecord -d 2 -f S16_LE -r 48000 x.wav
+(alsa-utils), or dd if=/dev/dsp bs=8000 count=1 (8 kHz U8 mono).
+
+--camera gives the guest a camera (kwcam: V4L2 /dev/video0, YUYV and NV12,
+320x240, 640x480 and 1280x720 at 5 to 30 frames a second) that shows a test
+pattern: colour bars scrolling 4 pixels a frame and the frame number. Try
+v4l2-ctl --list-formats-ext and v4l2-ctl --stream-mmap --stream-count=30
+--stream-to=f.raw (v4l-utils), or ffmpeg -f v4l2 -i /dev/video0 -frames 30
+f.mkv. --camera=h264 also offers H.264, as a camera that encodes: a
+synthetic stream (grey, the frame number and a moving block, a key frame a
+second or as the GOP size control says) that the guest copies, e.g. ffmpeg
+-f v4l2 -input_format h264 -video_size 1280x720 -i /dev/video0 -c:v copy
+out.mkv. Without it there is no /dev/video0.
 
 The guest has a vsock device (kwvsock: AF_VSOCK, guest CID 3, host CID 2)
 with nothing listening on the host, so guest connections to CID 2 are
@@ -230,7 +251,7 @@ Snapshots: {save=FILE} in --input saves the running machine to FILE and lets
 it run on, {suspend=FILE} saves it and stops it (exit 0, no clean shutdown),
 and --restore FILE resumes one instead of booting, with the same kernel (the
 snapshot carries the memory size; --mem, --initrd and --append do not apply)
-and the same devices (--no-net, --no-vsock, --display, --sound and --shm as
+and the same devices (--no-net, --no-vsock, --display, --sound, --sound-in, --camera and --shm as
 when it was saved), with or without --worker, and on as many CPUs (--cpus
 defaults to the snapshot's; another count is refused). --mount directories survive
 (without --worker), with the guest's open files on them: pass the same
@@ -311,6 +332,13 @@ const smpCpus = Number(opt("cpus", String(restore?.cpus ?? 1)));
 if (!Number.isInteger(smpCpus) || smpCpus < 1 || smpCpus > 32) {
 	process.stderr.write("[host] --cpus N: 1 to 32 CPUs\n");
 	process.exit(1);
+}
+// More CPUs than host threads (--cpus, or a snapshot's count) still boots, but
+// the CPU threads take turns, and a CPU that waits for another (an IPI, a TLB
+// shootdown) waits until the host runs that one.
+const hostThreads = availableParallelism();
+if (smpCpus > hostThreads) {
+	process.stderr.write(`[host] warning: ${smpCpus} CPUs on ${hostThreads} host CPU thread${hostThreads === 1 ? "" : "s"} (os.availableParallelism()): the CPUs take turns, and waits for another CPU (IPIs, TLB shootdowns) get slow\n`);
 }
 // SMP: every CPU in a worker, CPU 0 in the kernel worker.
 const worker = !!workerArg || smpCpus > 1;
@@ -499,6 +527,21 @@ const displaySize = displayArg
 	: undefined;
 // --sound, --sound-wav FILE (node/sound.ts).
 const sound = cliSound(opt("sound-wav"), flag("sound"), log);
+// --sound-in, --sound-in-wav FILE (node/sound.ts).
+let soundIn: ReturnType<typeof cliSoundIn>;
+try {
+	soundIn = cliSoundIn(opt("sound-in-wav"), flag("sound-in"), log);
+} catch (e) {
+	process.stderr.write(`[host] --sound-in-wav: ${(e as Error)?.message ?? e}\n`);
+	process.exit(1);
+}
+// --camera (node/camera.ts).
+const cameraArg = args.find((a) => a === "--camera" || a.startsWith("--camera="));
+if (cameraArg && cameraArg !== "--camera" && cameraArg !== "--camera=h264") {
+	process.stderr.write(`[host] ${cameraArg}: --camera or --camera=h264\n`);
+	process.exit(1);
+}
+const camera = cliCamera(cameraArg === "--camera=h264" ? "h264" : !!cameraArg, log);
 
 // --mount HOSTDIR:GUESTPATH[:ro] (repeatable): host directories through nodeFs().
 const mounts: MountsOption = {};
@@ -610,6 +653,8 @@ try {
 		onDisplay: (m: DisplayMode | null) => log(m ? `[host] display: ${m.width}x${m.height}, stride ${m.stride}` : "[host] display: closed"),
 		onInput: (s: InputState) => log(`[host] evdev: keyboard ${s.keyboard ? "open" : "closed"}, mouse ${s.mouse ? "open" : "closed"}, tablet ${s.tablet ? "open" : "closed"}`),
 		sound: sound.option,
+		soundIn: soundIn.option,
+		camera: camera.option,
 		vsock: !flag("no-vsock"),
 		shm: flag("shm"),
 		mounts,
@@ -788,6 +833,8 @@ function finish(res: ExitResult): void {
 function finishNow(res: ExitResult): never {
 	if (interactive) process.stdin.setRawMode(false);
 	sound.close(flag("stats") ? vm.stats().sound : undefined);
+	soundIn.close(flag("stats") ? vm.stats().soundIn : undefined);
+	camera.close(flag("stats") ? vm.stats().camera : undefined);
 	if (flag("stats")) {
 		const s = vm.stats();
 		process.stderr.write(`[host] ${path.basename(kernelPath)} (${moduleIsMemory64(module) ? "memory64" : "32-bit memory"}), compile ${tCompile.toFixed(0)} ms, ran ${(s.uptimeMs / 1000).toFixed(2)} s, ` +

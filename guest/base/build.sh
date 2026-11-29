@@ -47,7 +47,7 @@
 #                           and links into /kw/layer
 #
 # The kernel tests and benchmark (guest/src/test/) come as a second
-# archive (rdinit=/usr/bin/kwtest, abitest, kwbench): base-test.cpio always
+# archive (rdinit=/usr/bin/kwtest, abitest, kwbench, kwrec, kwcap): base-test.cpio always
 # has them, base.cpio too unless KW_RELEASE=1. Outputs go to
 # vendor/build/initramfs, or to $KW_BASE_OUT (guest/lib/env.sh).
 set -euo pipefail
@@ -171,7 +171,7 @@ echo "base id: base-$id"
 tstage="$out/base-test-root"
 rm -rf "$tstage"
 mkdir -p "$tstage/usr/bin"
-for t in kwtest kwbench; do
+for t in kwtest kwbench kwrec kwcap; do
 	"${cc_guest[@]}" -o "$tstage/usr/bin/$t" "$guest/src/test/$t.c"
 done
 "$zig" cc -target aarch64-linux-none -mcpu=generic -nostdlib -ffreestanding -static -O2 \

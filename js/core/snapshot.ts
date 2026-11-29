@@ -17,6 +17,7 @@
 // and the snapshot lists them (`ttys`) for attach().
 
 import type { BlockDevice, DiskSnapshotState } from "./block.ts";
+import type { CameraSnapshot } from "./camera.ts";
 import type { DisplaySnapshot } from "./display.ts";
 import type { InputSnapshot } from "./input.ts";
 import type { ShmSnapshot } from "./shm.ts";
@@ -34,6 +35,10 @@ export interface DeviceSnapshots {
 	display?: DisplaySnapshot | null;
 	input?: InputSnapshot | null;
 	sound?: SoundSnapshot | null;
+	/** The sound card's capture stream (the soundIn option). */
+	soundIn?: SoundSnapshot | null;
+	/** kwcam: the stream that was running (the camera option). */
+	camera?: CameraSnapshot | null;
 	vsock?: VsockSnapshot | null;
 	shm?: ShmSnapshot | null;
 	/** The MAC the guest's kwnet got. */
@@ -47,8 +52,8 @@ export interface DeviceSnapshots {
 }
 
 /** The devices of DeviceSnapshots that a restore must find configured, or not, as saved. */
-export type DeviceKind = "display" | "sound" | "vsock" | "shm" | "network" | "gpu";
-const DEVICE_KINDS: readonly DeviceKind[] = ["display", "sound", "vsock", "shm", "network", "gpu"];
+export type DeviceKind = "display" | "sound" | "soundIn" | "camera" | "vsock" | "shm" | "network" | "gpu";
+const DEVICE_KINDS: readonly DeviceKind[] = ["display", "sound", "soundIn", "camera", "vsock", "shm", "network", "gpu"];
 
 /** A saved machine (Kernel.snapshot()). */
 export interface KernelSnapshot {

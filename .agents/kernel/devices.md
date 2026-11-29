@@ -3,20 +3,24 @@
 The kernel side of each host device. Host sides are in js.md, SMP paths
 in smp.md (Devices), imports and IRQ numbers in kernel.md.
 
-Display, input, sound, vsock, shm and kwvirtio are lazy: each `_init`
-import returns < 0 (kwvirtio: <= 0) when the host has no such device, and
-then nothing is registered.
+Display, input, sound, camera, vsock, shm and kwvirtio are lazy: each
+`_init` import returns < 0 (kwvirtio: <= 0) when the host has no such
+device, and then nothing is registered.
 Display, input and sound allocate nothing until a program opens the
-device, and the host is told on open and close. None of these imports
-suspends. A new device adds only its own imports (diff the module's
-imports against a build without it). The CLI offers vsock by default and
-display, sound, shm and virtio-gpu on request (`--display`, `--sound`,
-`--shm`, `--gpu`); the page offers all but shm and virtio-gpu.
+device, and the host is told on open and close; the camera tells the host
+only at STREAMON and STREAMOFF. None of these imports suspends. A new
+device adds only its own imports (diff the module's imports against a
+build without it). The CLI offers vsock by default and display, sound,
+the camera, shm and virtio-gpu on request (`--display`, `--sound`,
+`--camera`, `--shm`, `--gpu`); the page offers all but shm and virtio-gpu.
 
 Sizes (lowered kernel): display +37 KiB, input +49 KiB, sound +142 KiB
-(30 KiB of it OSS), vsock +45 KiB (+15.7 KB gzip), kwshm +6 KiB (+1.8 KB
+(30 KiB of it OSS; capture adds 871 bytes, 2026-11-29), vsock +45 KiB (+15.7 KB gzip), kwshm +6 KiB (+1.8 KB
 gzip) (2026-11-14); 9p +141 KiB (+52 KB gzip, 28 KiB of RAM; 2026-11-15);
-kwvirtio with DRM and virtio-gpu +660 KB (+217 KB gzip; config.md).
+kwvirtio with DRM and virtio-gpu +660 KB (+217 KB gzip; config.md);
+kwcam with V4L2 and videobuf2 +241 KB (+83 KB gzip, 64 KiB of RAM;
+H.264 and its controls 2,364 bytes of it, +1.1 KB gzip, no import;
+2026-11-29, config.md).
 
 ## Console (hvc_wasm)
 
@@ -105,7 +109,7 @@ events and the open mask.
 - **Only user space may open these devices**: the host routes keys to evdev
   instead of the console while the keyboard is open, so an in-kernel
   handler that opens what it matches breaks the console. sysrq's handler is
-  a passive observer (the `wasm: sysrq` patch, `passive_observer`: it sees
+  a passive observer (the `tty: sysrq` patch, `passive_observer`: it sees
   events while evdev has the device open, so Alt-SysRq works then, but
   never calls `open`). A lower `MAGIC_SYSRQ_DEFAULT_ENABLE` would not do:
   writing a non-zero `kernel.sysrq` registers the handler again, and
@@ -116,20 +120,192 @@ events and the open mask.
 
 ## kwsnd (sound)
 
-`sound/drivers/kwsnd.c`: ALSA card 0, `hw:0,0`, playback only, U8 and
-S16_LE, mono or stereo, 8000-48000 Hz, plus OSS `/dev/dsp` (SND_PCM_OSS);
-no mixer, no capture, no PCM timer, no `/proc/asound`.
+`sound/drivers/kwsnd.c`: ALSA card 0, `hw:0,0`, playback, and capture
+when the host has a source, U8 and S16_LE, mono or stereo, 8000-48000
+Hz, plus OSS `/dev/dsp` (SND_PCM_OSS); no mixer, no PCM timer, no
+`/proc/asound`.
 
-- `wasm_driver_sound_init()` (the host's preferred rate, or 0);
+- `wasm_driver_sound_init()` (the host's preferred rate, or 0, with bit 30
+  `KWSND_INIT_CAPTURE` set when the host has a capture source: only then
+  is there a capture substream, `/dev/snd/pcmC0D0c`, so a host that does
+  not know of capture never gets the capture imports called);
   `wasm_driver_sound_event(event, rate, channels, format)` (0 close, 1
   open, 2 prepare, 3 start, 4 stop); `wasm_driver_sound_write(buf, bytes)`,
   which the host copies during the call and answers with the frames it has
-  queued.
-- A kernel timer on the host's monotonic clock hands over the frames the
-  elapsed time is worth every 2-10 ms (the period, 2 ms or more, in a
-  buffer of 10 ms or more); no IRQ bit. A late tick hands over at most
-  three ticks' worth (15 ms' worth when ticks are shorter than 5 ms), and
-  an underrun stops the stream, so nothing spins.
+  queued. Capture: `wasm_driver_sound_capture_event()` (the same events)
+  and `wasm_driver_sound_read(buf, bytes)`, which the host fills during
+  the call, answering with the bytes it wrote.
+- A kernel timer per stream on the host's monotonic clock hands over the
+  frames the elapsed time is worth every 2-10 ms (the period, 2 ms or
+  more, in a buffer of 10 ms or more); no IRQ bit. A late tick hands over
+  at most three ticks' worth (15 ms' worth when ticks are shorter than 5
+  ms), and an underrun stops the stream, so nothing spins. A capture tick
+  asks the host for that many frames and fills what it did not have with
+  silence, so a capture never waits for the host (a microphone not
+  granted yet records silence); a program that does not read gets an
+  overrun.
+- A blocking read or write has no timeout (`substream->wait_time`):
+  ALSA's default (1.1 buffers, 100 ms at least) is for a DMA engine that
+  stopped, and here a wait that long only means the host did not run the
+  kernel (a busy page thread, a frozen tab, the first moments of a
+  restore), after which every such wait ended in EIO (`arecord: read
+  error`) although the next tick woke it.
+
+## kwcam (camera)
+
+`drivers/media/platform/kwcam.c`, host `js/core/camera.ts`: a V4L2
+capture device, `/dev/video0` (driver and card `kwcam`, "unkernel host
+camera"), with one camera input; controls only with H.264 (below).
+
+- Formats YUV420 (I420, "YU12": Y, then the Cb and Cr planes; bytesperline
+  the Y plane's), NV12 and YUYV (single plane), and H.264 where the host
+  encodes it (below), in that ENUM_FMT order, sizes 320x240, 640x480 and
+  1280x720, 30, 25, 20, 15, 10 or 5 frames a second, all discrete
+  (ENUM_FMT, ENUM_FRAMESIZES, ENUM_FRAMEINTERVALS; S_FMT takes the nearest
+  size, EBUSY while the queue has buffers, and an unknown format becomes
+  the first; S_PARM the nearest rate, EBUSY for another rate while
+  streaming; both persist across opens, as with uvcvideo); default 640x480
+  YUV420 at 30. YUV420 first and the default because players take it as
+  is: ffmpeg's v4l2 input with no `-input_format` tries the formats of its
+  table in order, yuv420p (YUV420) first, YUYV after it, NV12 near the
+  end, so it gets yuv420p, and mpv's `av://v4l2` (through it) shows it with
+  no `[autoconvert]` (with YUYV first it took yuyv422, which mpv's `--vo=gpu`
+  converts to yuv422p in software); the host copies a camera's 4:2:0
+  VideoFrame straight into it (js.md). `v4l2-ctl` streams the current
+  format (the default until a program sets one); GStreamer's `v4l2src`
+  ranks formats itself (YUY2 first: `gst-launch-1.0 v4l2src ! videoconvert
+  ! fakesink` and cheese take YUYV, 1280x720, whatever the order); guest
+  Chromium's capture prefers I420 too. The size a program last set stays
+  (ffmpeg without `-video_size` asks the current one, so an earlier
+  1280x720 stream gives the next plain `ffmpeg -f v4l2 -i /dev/video0`
+  1280x720); 640x480 at power-on keeps that first stream cheap.
+  Colorimetry as webcams report it: sRGB, BT.601, limited range. The
+  format table (`kwcam_all_formats`) has the host's init bit of each
+  compressed format; others can be added there.
+- Buffers are videobuf2-dma-contig on the platform device `kwcam` (32-bit
+  DMA mask): dma-direct's contiguous direct-mapped pages, which the host
+  writes at their linear address and mmap maps with `remap_pfn_range()`.
+  videobuf2-vmalloc does not work here: `vmalloc_user()` is a large kmalloc
+  under VMALLOC_FLAT, and `vm_insert_page()` refuses its head page
+  (`PGTY_large_kmalloc`). MMAP, read() and DMABUF; EXPBUF exports a buffer
+  as a dma-buf. A buffer's kernel address is taken at QBUF
+  (`buf_prepare`), where an imported dma-buf is mapped under its
+  reservation lock, which the timer could not take; one the kernel cannot
+  map is refused (EFAULT). KWCAM_IOC_FRAME refuses every buffer of a
+  compressed stream (ENOENT), which has no frame ids. At most 32 buffers, as uvcvideo (`queue_setup`;
+  vb2 wants `max_num_buffers` of 64 or more): GStreamer's `v4l2src
+  io-mode=dmabuf` into `vavp9enc` holds 17 or more (the encoder keeps its
+  reference frames' input buffers; at 16 its pool failed with ENOBUFS and
+  the pipeline crashed, 2026-11-29). A 1280x720 YUYV buffer is 1.8 MiB, one
+  order-9 allocation.
+- `wasm_driver_camera_init()` (< 0: no camera; else bits of the
+  compressed formats the host encodes, bit 0 `KWCAM_INIT_H264`, so a host
+  that answers 0 gets the raw formats only and never a compressed stream);
+  `wasm_driver_camera_stream(fourcc, width, height, num, den, bitrate,
+  gop)` at STREAMON (a frame every num/den s; the last two are the H.264
+  controls) and with fourcc 0 at STREAMOFF or when the streaming file is
+  closed; `wasm_driver_camera_frame(buf, bytes, id, chunk)`, which the
+  host answers for a raw stream (`chunk` NULL) by writing its current
+  frame during the call (returning `bytes`) or with 0; with a frame it may
+  also write the frame's id, 16 bytes at `id` (the buffer's record; zeroed
+  first and for a black frame). Hosts ignore the arguments they do not
+  know (the last ones were added later).
+- Frame ids (`include/uapi/linux/kwcam.h`): the host's id of each frame
+  (128 random bits, from its frame store, js.md; zero where it keeps none)
+  stays with the buffer. `KWCAM_IOC_FRAME` (`_IOWR('V', 192, struct
+  kwcam_frame)`, on any open of the device, under the queue's lock) takes
+  a dma-buf fd and, where it is one of the device's MMAP buffers exported
+  by VIDIOC_EXPBUF (its ops are kwcam's), gives the buffer's index, its
+  frame's id and sequence number, the stream's format, size and pitch, and
+  flags: DEQUEUED (user space holds it, so its pixels are that frame's as
+  the host wrote them) and WRITABLE; else ENOENT. For WRITABLE the memory
+  ops are videobuf2-dma-contig's with alloc, put, mmap and get_dmabuf
+  wrapped: a table of the planes' buf_priv (64 entries, a spinlock; a
+  plane not in it counts as writable) marks a plane writable at a
+  `PROT_WRITE` mapping, through V4L2 mmap or the dma-buf (whose ops become
+  a copy of vb2-dc's with mmap wrapped, also how the ioctl tells kwcam's
+  dma-bufs), for as long as the buffer lives; a read-only mapping loses
+  VM_MAYWRITE, so mprotect cannot make it writable later (EACCES). The
+  VA-API driver uses it to name a camera buffer's frame to the host
+  instead of sending its pixels (va.md, Camera to encoder). Not
+  considered: a device writing an exported camera buffer (nothing in
+  this guest imports a foreign dma-buf for writing).
+- No IRQ: an hrtimer on the host's monotonic clock ticks at the frame
+  interval while streaming; each tick takes the oldest queued buffer, asks
+  the host for the frame, fills a black one (Y 16, Cb and Cr 128) where
+  the host had none, and completes it with the tick's time and the next
+  sequence number. So a program gets frames at its rate from STREAMON on,
+  black until the host has a picture (a camera not granted yet), and
+  never waits for the host. A tick with no buffer queued drops its frame
+  (the sequence number counts it); a late tick delivers one frame and
+  skips the missed ones (`hrtimer_forward_now()`).
+- **H.264** (`V4L2_PIX_FMT_H264`, listed with V4L2_FMT_FLAG_COMPRESSED by
+  the V4L2 core; bytesperline 0, sizeimage the frame's size as NV12): the
+  host encodes, the guest copies the stream, as from a UVC camera with
+  its own encoder. Each frame import writes the host's next chunk (an
+  Annex B access unit; a key frame with SPS and PPS first and after any
+  chunk the host dropped) and returns its size, or 0 when none waits,
+  and the buffer then stays queued for a later tick: never a black,
+  repeated or reordered one. `chunk` is a `struct kwcam_chunk` (host ABI,
+  in kwcam.c): out `flags` (KWCAM_CHUNK_KEY) and `age_us` (since its
+  frame was captured), in the controls' `bitrate` and `gop` and `request`
+  (KWCAM_REQ_KEY, a key frame asked for). Ticks come four times a frame
+  interval (4 ms at least), each delivering what the host has while
+  buffers are queued (eight at most), so a chunk waits a quarter of an
+  interval at most once a buffer is queued; the buffer's timestamp is the
+  tick's less the chunk's age (up to 10 s), kept increasing (1 µs past
+  the last). Sequence numbers count the chunks delivered; buffers get
+  V4L2_BUF_FLAG_KEYFRAME or PFRAME (the host encodes for real time: no
+  B-frames). A chunk larger than the buffer never reaches it (the host
+  drops it, js.md; a host that returned more is ignored, logged once).
+- Controls, only where H.264 is offered (a camera without it has none,
+  and no event ioctls): the codec class's `V4L2_CID_MPEG_VIDEO_BITRATE`
+  (50,000 to 20,000,000), `V4L2_CID_MPEG_VIDEO_GOP_SIZE` (1 to 1000) and
+  the button `V4L2_CID_MPEG_VIDEO_FORCE_KEY_FRAME`, through a control
+  handler with control events (v4l2_ctrl_subscribe_event); the first two
+  are inactive for the raw formats. Until a program sets them they follow
+  the format and rate (S_FMT, S_PARM): about 0.1 bit a pixel (921,600 at
+  640x480 and 30 fps) and a key frame a second; like the format they
+  persist across opens. The host gets them at STREAMON and in every
+  frame import, and a key frame asked for with the next import (from
+  CPU 0's tick).
+- kw_defconfig: MEDIA_SUPPORT with MEDIA_SUPPORT_FILTER and every media
+  category off (so no media controller, which CAMERA or PLATFORM support
+  would force on), MEDIA_SUBDRV_AUTOSELECT off (it selects I2C), and
+  VIDEO_KWCAM, which selects VIDEO_DEV and VIDEOBUF2_DMA_CONTIG itself (its
+  Kconfig entry is in `drivers/media/Kconfig`'s media drivers menu). The kw
+  layer's rc gives `/dev/video*` to video (0660) and writes its udev
+  database entry (kernel/guest.md), without which libudev's enumeration
+  leaves the node out (it lists a device node only once udev initialised
+  it) and GStreamer's device monitor, so cheese ("No device found"), and
+  guvcview found no camera.
+- Guest tool: `kwcap` (guest/src/test/kwcap.c, not in release bundles):
+  V4L2 MMAP or read() capture with per-frame hashes, and `kwcap h264`
+  with each chunk's key-frame flag, the controls, a forced key frame and
+  a stall (testing.md).
+- Consumers (2026-11-29, Debian trixie): ffmpeg 7.1.5's v4l2 input takes
+  compressed H.264, MJPEG (and JPEG), MPEG-4 and CPIA, and no HEVC, VP8,
+  VP9, AV1 or H.263 (its `-v debug` shows the fourccs it tries); it needs
+  H.264 as Annex B with SPS and PPS in band (its parser makes the
+  stream's extradata from the first frame), and `-c:v copy` to mkv or
+  mp4 works (1280x720 for 5 s: 151 frames, 5.018 s, decodes). Its v4l2
+  demuxer parses only the first frame (AVSTREAM_PARSE_FULL_ONCE), which
+  leaves the second packet without a timestamp ("Timestamps are unset in
+  a packet"; the demuxer does this for any H.264 device): the muxer gives it the first's,
+  so the first interval is 0 and the next one long. GStreamer 1.26's
+  `v4l2src ! video/x-h264 ! h264parse` and `v4l2-ctl --stream-mmap` take
+  it too. `v4l2-compliance -s 10` (Debian's v4l-utils 1.30.1) passes 57
+  of 57 with YUYV or with H.264 as the format, `-s 10 -f` (every format,
+  size and rate streamed) 129 of 129 (with YUV420 the default, 57 and 129,
+  2026-11-29). The guest's CPU by format (2026-11-29, i7-10700K, Node 24,
+  one CPU, JIT, the CLI's `--camera`, `ffmpeg -f v4l2 -input_format F
+  -video_size S -framerate 30 -i /dev/video0 -frames:v 90 -f null -`,
+  medians of 3, start-up included): 11.5 to 12.6 ms a frame whatever the
+  format, all at 30 frames a second; with `-vf format=yuv420p` (what an
+  encoder or a player taking planar 4:2:0 needs) yuv420p 11.2 to 11.9 ms,
+  nv12 12.8 and 13.6, yuyv422 14.3 and 21.9 (640x480, 1280x720): YUYV's
+  conversion costs 3 ms a frame at 640x480 and 10 at 1280x720. mpv on
+  Wayland: va.md, Results.
 
 ## kwvsock (AF_VSOCK)
 

@@ -171,6 +171,10 @@ export interface UiState {
 	/** The Font size option: "auto" or a size in px. */
 	fontPref: string;
 	fontSize: number;
+	theme: "auto" | "dark" | "light";
+	shownTheme: "dark" | "light";
+	termTheme: "auto" | "dark" | "light";
+	termGlass: "on" | "off";
 	/** The Copy diagnostics fallback text, shown when the clipboard is unavailable. */
 	copyText: string | null;
 	display: DisplayState;
@@ -220,6 +224,10 @@ export interface Options {
 	verbose: "clear" | "keep";
 	display: "on" | "off";
 	sound: "on" | "off";
+	/** Microphone (?mic=0: off), with the sound card. */
+	mic: "on" | "off";
+	/** Camera (?cam=0: off). */
+	cam: "on" | "off";
 	append: string;
 	data: "on" | "off";
 	/** The data disk's size in GiB (?datasize=; config.ts DATA_SIZES). */

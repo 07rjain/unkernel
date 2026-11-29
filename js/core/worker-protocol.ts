@@ -16,6 +16,8 @@ import type { NetTunnelConfig } from "./net-tunnel.ts";
 import type { DistroInfo } from "./distro.ts";
 import type { DisplayMode, DisplaySize } from "./display.ts";
 import type { SoundEvent, SoundFormat, SoundState } from "./sound.ts";
+import type { CameraFormat } from "./camera.ts";
+import type { CameraCodec } from "./camera-pixels.ts";
 import type { ShmCall, ShmCallResult, ShmInfo, ShmPlace } from "./shm.ts";
 import type { GpuInit, GpuReply, GpuRequest } from "./gl-gpu.ts";
 import type { ExitKind } from "./kernel.ts";
@@ -69,6 +71,14 @@ export interface WorkerBootSpec {
 	display?: boolean | DisplaySize;
 	/** A sound card: the sink's preferred rate, whether the owner wants "sound-wake"/"sound-chunk", and an optional shared PCM ring. */
 	sound?: false | { rate?: number; chunks: boolean; ring?: SharedArrayBuffer };
+	/** Capture on the sound card: through the capture ring (sound-in-ring.ts) if given, else "sound-in-pcm" messages. */
+	soundIn?: false | { ring?: SharedArrayBuffer };
+	/**
+	 * A camera: frames through the mailbox (camera.ts CameraFrames) if given, else "camera-frame" messages;
+	 * the compressed formats the owner's source makes, whose chunks come through the chunk ring
+	 * (camera-chunks.ts) if given, else as "camera-chunk" messages.
+	 */
+	camera?: false | { frames?: SharedArrayBuffer; compressed?: CameraCodec[]; chunks?: SharedArrayBuffer };
 	/** A vsock device: the worker's kernel passes packets ("vsock" both ways); the protocol runs on the owner. */
 	vsock?: boolean;
 	/** kwshm: the worker's kernel offers it and runs the owner's "shm" calls (the copies happen there). */
@@ -99,6 +109,11 @@ export interface WorkerBootSpec {
 	 * the spec and checks them against it, as inline.
 	 */
 	restore?: KernelSnapshot;
+	/**
+	 * The vsock connections (`guestPort:hostPort`) the restored kernel keeps:
+	 * those of the host file systems the owner serves again (MountTable.restore()).
+	 */
+	vsockKeep?: string[];
 	/** Sample guest pcs (CreateKernelOptions.profile); the worker starts the sampler thread itself. */
 	profile?: ProfileOptions;
 }
@@ -148,6 +163,12 @@ export type ToWorker =
 	 * `at` (performance.timeOrigin + performance.now() on the owner).
 	 */
 	| { t: "sound-queued"; seq: number; frames: number; at: number }
+	/** Captured mono samples at `rate` for the guest (without the capture ring; transferred). */
+	| { t: "sound-in-pcm"; data: Float32Array; rate: number }
+	/** A camera frame for the stream numbered `gen` (without the frame mailbox; transferred), with its id where the owner keeps frames (16 bytes). */
+	| { t: "camera-frame"; gen: number; data: Uint8Array; id?: Uint8Array }
+	/** A compressed stream's chunk for the stream numbered `gen` (without the chunk ring; transferred), pushed at `at` (camera-chunks.ts CHUNK_CLOCK). */
+	| { t: "camera-chunk"; gen: number; data: Uint8Array; key: boolean; at: number }
 	/** Shared transport: the owner wrote into the control block while the kernel waited idle. */
 	| { t: "kick" }
 	/** vsock packets for the guest (header and payload each; transferred), in order; the shared transport puts them in its ring instead (worker-shared.ts). */
@@ -215,6 +236,14 @@ export type FromWorker =
 	| { t: "sound-chunk"; seq: number; format: SoundFormat; data: Uint8Array }
 	/** Sound ring: it became non-empty; the owner drains it into onChunk (and onState, in the ring's order). */
 	| { t: "sound-wake" }
+	/** The capture stream's state changed (the owner's source pulls while it runs). */
+	| { t: "sound-in-state"; state: SoundState; event: SoundEvent }
+	/** The guest started streaming (`format`) or stopped (null); `gen` numbers the starts (the owner's frames carry it). */
+	| { t: "camera-state"; format: CameraFormat | null; gen: number }
+	/** A compressed stream (numbered `gen`) wants a key frame next: the guest asked, or chunks were dropped on this side. */
+	| { t: "camera-key"; gen: number }
+	/** The guest changed a compressed stream's bitrate or key interval (`format` has them). */
+	| { t: "camera-controls"; format: CameraFormat; gen: number }
 	/** vsock packets from the guest (transferred), in order; posted from inside the import once 64 KiB or 64 packets are waiting, else per microtask. */
 	| { t: "vsock"; packets: Uint8Array[] }
 	/** netTunnel: the guest's IPv4 packets for the tunnel (source rewritten; transferred), in order, posted like "vsock". */
@@ -251,9 +280,10 @@ export type FromWorker =
 	/**
 	 * A "snapshot" with `commit` at the kernel's consistent point, its disks
 	 * durable: the snapshot (memory transferred) for the owner to commit; the
-	 * kernel waits for "snapshot-commit".
+	 * kernel waits for "snapshot-commit". `vsockIn`: the vsock packets the
+	 * worker had delivered to the kernel by then, of those the owner sent.
 	 */
-	| { t: "snapshot-held"; id: number; snapshot: KernelSnapshot }
+	| { t: "snapshot-held"; id: number; snapshot: KernelSnapshot; vsockIn: number }
 	/**
 	 * The answer to "snapshot": the snapshot (its memory transferred; none
 	 * after "snapshot-held", whose snapshot it confirms), or why it failed

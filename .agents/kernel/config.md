@@ -32,8 +32,24 @@
   to the main table without), VETH and DUMMY (built in, so a `dummy0` link
   exists at boot); together +64 KB raw, +24 KB gzip, 20 KiB RAM, no new
   imports (2026-11-17). tailscaled runs on `/dev/net/tun` with
-  `tailscale up --netfilter-mode=off` (no netfilter) over relayed (DERP)
+  `tailscale up --netfilter-mode=off` over relayed (DERP)
   connections; direct connections over UDP are untested.
+- Docker's IPv4 bridge uses BRIDGE and the IPv4 nf_tables configuration
+  with the xtables compatibility layer for Debian's `iptables-nft`
+  filter, conntrack and NAT rules (kernel/guest.md). Defaults Docker does
+  not use are off: NETFILTER_INGRESS and NETFILTER_EGRESS (hooks for nft's
+  netdev family), NF_CT_PROTO_SCTP and BRIDGE_IGMP_SNOOPING.
+  NETFILTER_ADVANCED stays on: without it the matches and targets that
+  default to m when it is off would be built in.
+  NF_CONNTRACK_HASHSIZE=1024 (a patch of ours; 0 sizes from RAM) fixes
+  the conntrack and NAT hash tables, which built-in conntrack allocates
+  at boot also without rules, at 8 KiB each instead of 1/16384 of RAM
+  (512 KiB each above 1 GiB, as on the page's 2 GiB default);
+  nf_conntrack_max is 8192. Together they add 472,284 bytes to
+  `vmlinux32.wasm` (164,524 bytes with `gzip -n -9`), no imports, one
+  Wasm page to the minimum of `env.memory` (170 to 171), and 120-180 KiB
+  of RAM after boot at 512 MiB to 2 GiB (2026-11-28, LLVM 22.1.8 and
+  Binaryen 133).
 - OVERLAY_FS without optional features (data-disk.md; +116 KiB, 43 KiB
   gzip), the devices (devices.md), 9p (devices.md).
 - kwvirtio with DRM, DRM_VIRTIO_GPU and DRM_VIRTIO_GPU_KMS (devices.md),
@@ -56,6 +72,20 @@
   with `vm_map_ram`/`vmap`, which VMALLOC_FLAT cannot, so lz4 files read
   as ENOMEM and an lz4 image with big pclusters (`mkfs.erofs -C`) does
   not mount. microLZMA is off (+21 KB, +8 KB gzip).
+- kwcam (devices.md): MEDIA_SUPPORT, MEDIA_SUPPORT_FILTER with every
+  media category off and MEDIA_SUBDRV_AUTOSELECT off, VIDEO_KWCAM (which
+  selects VIDEO_DEV and VIDEOBUF2_DMA_CONTIG): the V4L2 core, videobuf2 and
+  the driver, no media controller, I2C or other media driver. +241,030
+  bytes lowered (8,771,999 to 9,013,029), +83,017 gzip -n -9 (2,903,918 to
+  2,986,935), +259,726 wasm64, one Wasm page to the minimum of
+  `env.memory` (171 to 172), 64 KiB less RAM available at boot at 512 MiB
+  and 2 GiB, three new imports (`wasm_driver_camera_*`) (2026-11-29, LLVM
+  22.1.8 and Binaryen 133). With the categories on (CAMERA, PLATFORM) the
+  media controller comes along, and the filter's ancillary autoselection
+  brings I2C and I2C_MUX (+43 KB lowered). Its H.264 and controls need
+  no option (the V4L2 control core is VIDEO_DEV's): +2,364 bytes lowered
+  (9,015,334 to 9,017,698), +1,059 gzip -n -9, no new import
+  (2026-11-29).
 - COREDUMP (ELF_CORE follows): the notes come from the ptrace regsets
   (`CORE_DUMP_USE_REGSET`, as arm64), so `gdb prog core` works; +23.5 KB
   lowered (8,553,809 to 8,577,327 bytes), +9.1 KB gzip, +25 KB wasm64,
@@ -66,7 +96,7 @@
 
 ## What is off
 
-- No netfilter. BPF_SYSCALL, KEYS, IPV6, modules, swap and kallsyms are
+- BPF_SYSCALL, KEYS, IPV6, modules, swap and kallsyms are
   off. SECCOMP and SECCOMP_FILTER are on (filters run on the BPF
   interpreter; syscalls a filter always allows skip it).
 - IKCONFIG/IKCONFIG_PROC: clang crashes on `kernel/configs.o`.
