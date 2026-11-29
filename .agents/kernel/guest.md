@@ -131,8 +131,11 @@ with one floor: an image from before kwbox does not boot on a base with it
   `/dev/snd/*` to audio, 0660, by group name; `/dev/fuse` and
   `/dev/dri/renderD*` 0666; the host's serial ports `/dev/ttyACM*` to
   dialout but 0666, since the images' user is not in dialout; the drivers
-  make them at boot, none later; kwusb's nodes, `/dev/bus/usb/*/*` and
-  `/dev/ttyUSB*`, come later and stay root's, 0600),
+  make them at boot; kwusb's nodes, `/dev/bus/usb/*/*` and
+  `/dev/ttyUSB*`, come later, and kwhotplug, which rc starts, gives them
+  0666 and `/dev/ttyUSB*` the group dialout: `kwbox hotplug`,
+  `guest/src/kwhotplug.c`, a daemon on the kernel's uevent socket that
+  sets a node's mode on its "add" and scans `/dev` when it starts),
   udev's links `/dev/fd`, `/dev/stdin`, `/dev/stdout` and `/dev/stderr`,
   the camera's udev database entry (`/run/udev/data/c81:0` for kwcam's
   `/dev/video0`: what v4l_id and 60-persistent-v4l.rules would give it,
@@ -590,7 +593,7 @@ of its own with its `main` renamed (`-Dmain=kwtty_main`, so each still
 builds alone, as `test/wasi-binfmt.ts` and `gl/bridge/build-guest.sh` do).
 136 KB against 348 KB as seven programs (vtest-bridge adds 12 KB to it, 67
 KB alone; 2026-11-22). Callers name it: `kwbox TOOL ARGS` with TOOL `tty`,
-`9p`, `vsock`, `shm`, `wasi`, `cmd` or `vtest` (the GL forwarder, which
+`9p`, `vsock`, `shm`, `wasi`, `cmd`, `hotplug` (kwhotplug, which rc starts) or `vtest` (the GL forwarder, which
 serves Mesa's vtest socket; `gl` would also name virtio-gpu's path, which
 has no forwarder), or `growfs DEV DIR` (in `kwbox.c`: grows the ext4 on
 DEV mounted at DIR to DEV's size; the base's `/init` runs it on `/data`). The tool runs with argv[0] and the process name (comm)

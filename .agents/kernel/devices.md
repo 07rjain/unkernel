@@ -721,8 +721,9 @@ whose parent is not a root hub).
   build 92 KiB less RAM available at boot (2026-11-29).
 - No udev: devtmpfs makes `/dev/bus/usb/BBB/DDD` (and a USB serial
   driver's `/dev/ttyUSB*`) when a device comes, root's with mode 0600, and
-  the kw layer's rc, which runs at boot only, does not change them: on the
-  distro images only root opens them (guest.md).
+  kwhotplug, which the kw layer's rc starts, gives them mode 0666 on their
+  uevent (`/dev/ttyUSB*` also the group dialout; guest.md). On the base
+  shell they stay root's.
 - kw_defconfig: USB_SUPPORT, USB, USB_KWUSB_HCD, USB_SERIAL with
   FTDI_SIO, CP210X, CH341 and PL2303; not USB_ACM (kwserial is
   ttyACM), HID, USB_STORAGE, sound or video class drivers (WebUSB cannot

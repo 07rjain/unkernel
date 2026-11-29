@@ -8,7 +8,8 @@
 //  - Connect (Settings > USB devices, Settings.tsx):
 //    requestDevice() from the click, then the device goes to the first
 //    free port. The guest enumerates it as its own (lsusb, /dev/bus/usb,
-//    /dev/ttyUSB* for the serial bridges the kernel has drivers for).
+//    /dev/ttyUSB* for the serial bridges the kernel has drivers for; the
+//    guest's kwhotplug opens the nodes to the image's user).
 //  - Devices this origin was allowed before (getDevices()) are attached
 //    once the machine runs, and again when plugged in (navigator.usb's
 //    "connect": a board that re-enumerates, as into its bootloader, comes
@@ -17,11 +18,6 @@
 //    guest and frees the port.
 //  - Disconnect detaches the device and forgets it (USBDevice.forget()),
 //    so the next boot does not attach it again.
-//  - The guest has no udev, and a hot-plugged device's nodes are root's
-//    (0600): after an attach the page opens them to the image's user
-//    (PERMS_SH through execAsRoot(), for the few seconds a driver may take to
-//    make its tty), and again whenever a port's state changes, as every
-//    enumeration makes new nodes.
 // The browser keeps some interfaces to itself (HID, mass storage, audio,
 // video, smart cards, wireless controllers): the guest does not see them
 // (UsbPortState.hidden), and a device with nothing else is of no use.
@@ -30,7 +26,6 @@
 
 import { useSyncExternalStore } from "react";
 import { KW } from "./kw.ts";
-import { execAsRoot } from "./sudo.ts";
 import { WebUsbBackend, webUsb, webUsbBackend, webUsbBlocker, type KernelHandle, type UsbPortState, type WebUsbDevice } from "./sdk.ts";
 
 export interface UsbView {
@@ -41,15 +36,6 @@ export interface UsbView {
 	/** One per root hub port, attached or not. */
 	ports: UsbPortState[];
 }
-
-/** Device nodes of hot-plugged devices, for the image's user: usbfs nodes and the serial bridges' ttys, as they appear. */
-const PERMS_SH = `i=0
-while [ $i -lt 8 ]; do
-	chmod 666 /dev/bus/usb/*/* /dev/ttyUSB* 2>/dev/null
-	sleep 0.5
-	i=$((i + 1))
-done
-exit 0`;
 
 let view: UsbView = { why: null, running: false, ports: [] };
 let blockerChecked = false;
@@ -93,11 +79,7 @@ export function attachUsb(machine: KernelHandle, hostLog: (msg: string) => void)
 	if (!u) return;
 	vm = machine;
 	log = hostLog;
-	u.onChange((st) => {
-		publish();
-		// Every enumeration makes new nodes (a reset, a configuration change, a device that comes back).
-		if (st.phase === "connected") openNodes(machine);
-	});
+	u.onChange(() => publish());
 	void machine.exited.then(() => {
 		if (vm === machine) vm = undefined;
 		publish();
@@ -120,33 +102,10 @@ export function attachUsb(machine: KernelHandle, hostLog: (msg: string) => void)
 	}, (e: unknown) => log(`[usb] getDevices(): ${(e as Error)?.message ?? e}`));
 }
 
-let permsTimer: ReturnType<typeof setTimeout> | undefined;
-let permsRunning = false;
-let permsAgain = false;
-/** The devices' nodes are root's: open them to the image's user (PERMS_SH, as root: sudo.ts), one run at a time. */
-function openNodes(machine: KernelHandle): void {
-	if (permsRunning) {
-		permsAgain = true;
-		return;
-	}
-	clearTimeout(permsTimer);
-	permsTimer = setTimeout(() => {
-		permsRunning = true;
-		execAsRoot(machine, PERMS_SH).catch((e: unknown) => log(`[usb] device permissions: ${(e as Error)?.message ?? e}`)).finally(() => {
-			permsRunning = false;
-			if (permsAgain && vm === machine) {
-				permsAgain = false;
-				openNodes(machine);
-			}
-		});
-	}, 300);
-}
-
 /** Attach `device` to the first free port; the slot, or undefined when it is attached already or could not be (said in a toast, or only logged when `quiet`). */
 async function attachDevice(device: WebUsbDevice, quiet = false): Promise<number | undefined> {
 	const u = vm?.usb;
-	const machine = vm;
-	if (!u || !machine || attaching.has(device)) return undefined;
+	if (!u || attaching.has(device)) return undefined;
 	let b = backends.get(device);
 	if (!b) backends.set(device, (b = webUsbBackend(device)));
 	if (u.slotOf(b) >= 0) return undefined;
@@ -155,7 +114,6 @@ async function attachDevice(device: WebUsbDevice, quiet = false): Promise<number
 		const slot = await u.attach(b);
 		const st = u.state(slot);
 		log(`[usb] ${b.info.label}: port ${slot + 1}, ${st.speed ?? "?"} speed, runs ${st.runs}${st.hidden.length ? `, interfaces ${st.hidden.join(", ")} hidden` : ""}`);
-		openNodes(machine);
 		return slot;
 	} catch (e) {
 		backends.delete(device);
