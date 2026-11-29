@@ -21,6 +21,7 @@ import type { CameraCodec } from "./camera-pixels.ts";
 import type { ShmCall, ShmCallResult, ShmInfo, ShmPlace } from "./shm.ts";
 import type { SerialDown, SerialUp } from "./serial.ts";
 import type { BtDown, BtUp } from "./bluetooth.ts";
+import type { UsbFromWorker, UsbToWorker } from "./usb.ts";
 import type { GpuInit, GpuReply, GpuRequest } from "./gl-gpu.ts";
 import type { ExitKind } from "./kernel.ts";
 import type { BootProgress, InstanceStats } from "./instance.ts";
@@ -97,6 +98,13 @@ export interface WorkerBootSpec {
 	 * packets there and the controller's back, in order.
 	 */
 	bluetooth?: boolean;
+	/**
+	 * kwusb: the root hub's ports. The devices' end (UsbHost) runs in the
+	 * worker, next to the kernel; the owner's UsbRemote sends attach and
+	 * detach requests and answers the calls of backends it keeps ("usb"
+	 * both ways, usb.ts).
+	 */
+	usb?: number;
 	/**
 	 * virtio-gpu (gpu option): the device model runs in the worker, next to
 	 * the kernel; 2D frames come as the display's. "virgl": with 3D, whose
@@ -197,6 +205,8 @@ export type ToWorker =
 	| { t: "serial"; ops: SerialUp[] }
 	/** kwbt, the controller's end (the owner's BluetoothHost) to the kernel's (BluetoothDevice.receive()), in order. */
 	| { t: "bt"; ops: BtUp[] }
+	/** kwusb: the owner's UsbRemote to the worker's UsbHost, in order (data transferred). */
+	| { t: "usb"; m: UsbToWorker }
 	/** virtio-gpu 3D: the renderer's capsets and formats (or why there is none). */
 	| { t: "gpu-init"; init?: GpuInit; error?: string }
 	/** virtio-gpu 3D: the answer to a "gpu" request with that rid (a readback's bytes transferred). */
@@ -280,6 +290,8 @@ export type FromWorker =
 	| { t: "serial"; ops: SerialDown[] }
 	/** kwbt, the kernel's packets (BluetoothDevice) to the owner's BluetoothHost.receive(), in order (data transferred). */
 	| { t: "bt"; ops: BtDown[] }
+	/** kwusb: the worker's UsbHost to the owner's UsbRemote: results, backend calls, state (data transferred). */
+	| { t: "usb"; m: UsbFromWorker }
 	/**
 	 * The answer to "shm": the result (read's bytes transferred), or the
 	 * ShmError's code and message. After "shm-share", an info result also

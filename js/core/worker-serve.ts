@@ -45,6 +45,7 @@ import { SharedServer, applyEvdev } from "./worker-shared.ts";
 import { ShmShareServer, type ShmInfo } from "./shm.ts";
 import { serialTransfer, type SerialDown } from "./serial.ts";
 import { btTransfer, type BtDown } from "./bluetooth.ts";
+import { usbTransfer, type UsbBackend, type UsbDeviceKey } from "./usb.ts";
 import { VirglGpuBackend, type GpuInit, type GpuLink, type GpuReply, type GpuRequest } from "./gl-gpu.ts";
 import { SnapshotCommitError, awakeTimeout, receivedSnapshot, sentSnapshot, snapshotTransfer, type KernelSnapshot, type SnapshotHoldDecision, type SnapshotOptions } from "./snapshot.ts";
 import { type FromWorker, type ToWorker, type WorkerBootSpec, type WorkerExit, type WorkerPort } from "./worker-protocol.ts";
@@ -58,6 +59,8 @@ export interface ServeKernelOptions {
 	spawnCpu?: Platform["spawnCpu"];
 	/** Why spawnCpu cannot work in this worker (Platform.whyNoCpus). */
 	whyNoCpus?: Platform["whyNoCpus"];
+	/** Opens a WebUSB device of this worker's navigator.usb by its ids (js/web/usb.ts), for kwusb. */
+	openUsb?: (key: UsbDeviceKey) => Promise<UsbBackend | undefined>;
 	/** Starts the profiler's time sampler thread (Platform.spawnSampler), from this worker. */
 	spawnSampler?: Platform["spawnSampler"];
 }
@@ -470,6 +473,7 @@ export function serveKernel(port: WorkerPort, options: ServeKernelOptions = {}):
 				shm: !!spec.shm,
 				serial: spec.serial ? { ports: spec.serial, raw: { send: onSerial } } : false,
 				bluetooth: spec.bluetooth ? { raw: { send: onBt } } : false,
+				usb: spec.usb ? { ports: spec.usb, bridge: { post: (m) => post({ t: "usb", m }, usbTransfer(m)), openLocal: options.openUsb } } : false,
 				gpu: !!spec.gpu,
 				gpuBackend: spec.gpu === "virgl" ? new VirglGpuBackend(gpuLink, (msg) => post({ t: "log", msg })) : undefined,
 				onOutput,
@@ -519,7 +523,10 @@ export function serveKernel(port: WorkerPort, options: ServeKernelOptions = {}):
 		void vm.output.pipeTo(new WritableStream()).catch(() => {});
 		const stats = (): InstanceStats => (spec.compileMs === undefined ? vm.stats() : { ...vm.stats(), compileMs: spec.compileMs });
 		post({ t: "started", cmdline: vm.cmdline, memoryMiB: vm.memoryMiB, memory64: vm.memory64, stats: stats(), disks: disks(), skipped: vm.skippedDisks, distro: vm.distro });
-		const timer = setInterval(() => post({ t: "stats", stats: stats(), disks: disks() }), spec.statsIntervalMs);
+		const timer = setInterval(() => {
+			post({ t: "stats", stats: stats(), disks: disks() });
+			vm.usbWorker?.postState();
+		}, spec.statsIntervalMs);
 		void vm.exited.then(async (res) => {
 			clearInterval(timer);
 			clearInterval(pollTimer);
@@ -723,6 +730,9 @@ export function serveKernel(port: WorkerPort, options: ServeKernelOptions = {}):
 			break;
 		case "bt":
 			if (instance) for (const m of msg.ops) instance.kernel.bluetooth.receive(m);
+			break;
+		case "usb":
+			instance?.usbWorker?.receive(msg.m);
 			break;
 		case "shm": {
 			// Runs here, where the kernel's memory is: a read copies once and transfers the bytes.

@@ -127,6 +127,7 @@ export const KeysIcon = ({ size = 14, ...p }: P) => <Icon size={size} {...p}><re
 /** A plug with its two pins and cable: the serial ports (Settings). */
 export const PlugIcon = ({ size = 14, ...p }: P) => <Icon size={size} {...p}><path d="M9 3v5M15 3v5M6.5 8h11v3.5a5.5 5.5 0 0 1-11 0V8ZM12 17v4" /></Icon>;
 /** The Bluetooth rune (Settings). */
+export const UsbIcon = ({ size = 14, ...p }: P) => <Icon size={size} {...p}><path d="M12 21V5M12 5 9.5 8M12 5l2.5 3M12 17l-5-3v-3M12 14l5-3V9" /><circle cx="7" cy="10" r="1.2" /><path d="M16 7h2v2h-2z" /></Icon>;
 export const BluetoothIcon = ({ size = 14, ...p }: P) => <Icon size={size} {...p}><path d="m7 7.5 10 9-5 4.5V3l5 4.5-10 9" /></Icon>;
 /** Crossing arrows: another wallpaper (DesktopSettings). */
 export const ShuffleIcon = ({ size = 16, ...p }: P) => <Icon size={size} {...p}><path d="M3 7h3.5c2 0 3.2 1 4.3 2.6l2.4 4.8C14.3 16 15.5 17 17.5 17H21M3 17h3.5c1.4 0 2.4-.5 3.2-1.4M14.3 8.4C15.1 7.5 16.1 7 17.5 7H21M18 4l3 3-3 3M18 14l3 3-3 3" /></Icon>;

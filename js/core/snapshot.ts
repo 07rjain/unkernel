@@ -23,6 +23,7 @@ import type { InputSnapshot } from "./input.ts";
 import type { ShmSnapshot } from "./shm.ts";
 import type { SerialSnapshot } from "./serial.ts";
 import type { BluetoothSnapshot } from "./bluetooth.ts";
+import type { UsbSnapshot } from "./usb.ts";
 import type { SoundSnapshot } from "./sound.ts";
 import type { TtySessionSnapshot } from "./tty.ts";
 import type { VirtioTransportSnapshot } from "./virtio.ts";
@@ -65,6 +66,12 @@ export interface DeviceSnapshots {
 	 * restored without the option, the guest has no adapter.
 	 */
 	bluetooth?: BluetoothSnapshot | null;
+	/**
+	 * kwusb: the port count and the slots that had a device, which a
+	 * restored guest sees disconnected. No device state; not checked against
+	 * the restoring machine (not one of DeviceKind).
+	 */
+	usb?: UsbSnapshot | null;
 }
 
 /** The devices of DeviceSnapshots that a restore must find configured, or not, as saved. */

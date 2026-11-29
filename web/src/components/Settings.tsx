@@ -18,6 +18,7 @@
 //   serial.ts);
 // - Bluetooth: the guest's adapter and the browser's BLE devices (at once:
 //   bluetooth.ts);
+// - USB devices: WebUSB devices on the guest's root hub (at once: usb.ts);
 // - Desktop: the wallpaper and its dim and blur (at once, DesktopSettings.tsx);
 // - Session: suspend in the background, ask before closing;
 // - Keyboard: the shortcuts (keys.ts COMMANDS), under the keyboard the
@@ -33,7 +34,8 @@ import { useRef, useState } from "react";
 import { KW } from "../kw.ts";
 import { connectSerial, disconnectSerial, useSerial } from "../serial.ts";
 import { addBluetoothDevice, forgetBluetoothDevice, parseUuids, setBluetoothAdapter, setBluetoothUuids, useBluetooth, type AdapterId, type BluetoothView } from "../bluetooth.ts";
-import { deviceAddress, formatAddress, type SerialPortState } from "../sdk.ts";
+import { connectUsb, disconnectUsb, useUsb } from "../usb.ts";
+import { deviceAddress, formatAddress, type SerialPortState, type UsbPortState } from "../sdk.ts";
 import { launch } from "../launcher.ts";
 import { bluetoothShell } from "../apps/tools/bluetooth.ts";
 import { serialTerminal } from "../apps/tools/serialmon.ts";
@@ -45,7 +47,7 @@ import { AboutInfo } from "./About.tsx";
 import { AppShell, H3, K, type SectionDef } from "./AppShell.tsx";
 import { Keyboard } from "./KeysHud.tsx";
 import { DesktopSettings } from "./DesktopSettings.tsx";
-import { BluetoothIcon, DiskIcon, DisplayIcon, KeysIcon, LayersIcon, MemIcon, PauseIcon, PlugIcon, PreviewIcon, Triangle, WallpaperIcon } from "./icons.tsx";
+import { BluetoothIcon, DiskIcon, DisplayIcon, KeysIcon, LayersIcon, MemIcon, PauseIcon, PlugIcon, PreviewIcon, Triangle, UsbIcon, WallpaperIcon } from "./icons.tsx";
 import { DisplayOptions, DistroOptions, FontSize, MachineOptions, NetworkOptions, SessionOptions, StorageOptions, TermGlass, TermTheme } from "./Options.tsx";
 import { TailscaleSettings } from "./TailscaleSettings.tsx";
 
@@ -57,6 +59,7 @@ const SECTIONS: SectionDef[] = [
 	{ id: "display", name: "Display and sound", icon: <DisplayIcon size={14} />, desc: "The guest's devices (applied when you reboot), and the terminal's font and colours (at once)." },
 	{ id: "serial", name: "Serial ports", icon: <PlugIcon />, desc: "This browser's serial devices as the guest's /dev/ttyACM ports. Applied at once." },
 	{ id: "bluetooth", name: "Bluetooth", icon: <BluetoothIcon />, desc: "The guest's Bluetooth adapter, and the devices it can find. Applied at once." },
+	{ id: "usb", name: "USB devices", icon: <UsbIcon />, desc: "This browser's USB devices on the guest's USB ports. Applied at once." },
 	{ id: "desktop", name: "Desktop", icon: <WallpaperIcon size={14} />, desc: "The theme, the wallpaper and the console after boot. Applied at once." },
 	{ id: "session", name: "Session", icon: <PauseIcon size={14} />, desc: "Saving the running system when the tab is hidden or closed." },
 	{ id: "keys", name: "Keyboard", icon: <KeysIcon />, desc: <>Shortcuts work anywhere: {PREFIX}, then a key.</> },
@@ -98,6 +101,7 @@ export function Settings() {
 				: id === "display" ? <><DisplayOptions /><H3>Terminal</H3><FontSize /><TermTheme /><TermGlass /></>
 				: id === "serial" ? <SerialPorts />
 				: id === "bluetooth" ? <BluetoothSettings />
+				: id === "usb" ? <UsbDevices />
 				: id === "desktop" ? <DesktopSettings />
 				: id === "session" ? <SessionOptions />
 				: id === "keys" ? <KeysHelp />
@@ -289,6 +293,52 @@ function BluetoothSettings() {
 					</div>
 				</>
 			)}
+		</>
+	);
+}
+
+/** What a USB device is doing, in a few words. */
+function usbUse(p: UsbPortState): string {
+	if (p.phase !== "connected") return p.error ?? "opening";
+	const parts = [`${p.speed ?? "?"} speed`];
+	parts.push(p.configuration ? (p.claimed.length ? `in use (interface${p.claimed.length > 1 ? "s" : ""} ${p.claimed.join(", ")})` : "configured") : "not configured yet");
+	if (p.hidden.length) parts.push(`interface${p.hidden.length > 1 ? "s" : ""} ${p.hidden.join(", ")} kept by the browser`);
+	if (p.runs === "owner") parts.push("on the page's thread");
+	if (p.error) parts.push(p.error);
+	return parts.join(", ");
+}
+
+/** WebUSB devices on the guest's root hub (usb.ts); applied at once, outside the Options form. */
+function UsbDevices() {
+	const v = useUsb();
+	if (v.why) return <p id="usb-status" className="text-muted">USB devices are not available: {v.why}.</p>;
+	const attached = v.ports.filter((p) => p.attached);
+	const full = v.running && attached.length === v.ports.length;
+	return (
+		<>
+			<p id="usb-status" className="text-muted">
+				A USB device for the guest (a phone for adb or fastboot, a board in DFU mode, a debug probe, an FTDI, CP210x or CH340 adapter, an SDR): Connect, pick it, and
+				the guest sees it as its own (<code className="text-fg">lsusb</code>, libusb programs, <code className="text-fg">/dev/ttyUSB0</code> for serial adapters).
+				Keyboards, drives, cameras and sound devices stay with the browser. Devices allowed here before come back at the next boot.
+			</p>
+			{attached.length > 0 && (
+				<ul id="usb-ports" className="mt-3 flex flex-col gap-1.5">
+					{attached.map((p) => (
+						<li key={p.slot} id={`usb-port-${p.slot}`} className="flex flex-wrap items-center gap-x-3 gap-y-1">
+							<code className="text-fg">port {p.slot + 1}</code>
+							<span className="text-muted">{p.info?.label ?? "USB device"}</span>
+							<span className="mr-auto text-[11.5px] text-faint">{usbUse(p)}</span>
+							<button type="button" className="btn btn-sm" title="Unplug it from the guest and forget it"
+								onClick={() => void disconnectUsb(p.slot)}>Disconnect</button>
+						</li>
+					))}
+				</ul>
+			)}
+			<div className="mt-3 flex flex-wrap items-center gap-2">
+				<button id="usb-connect" type="button" className="btn btn-sm" disabled={!v.running || full}
+					title={!v.running ? "Once the system runs" : full ? "Every port has a device; disconnect one first" : "Pick a USB device for the guest"}
+					onClick={() => connectUsb()}>Connect…</button>
+			</div>
 		</>
 	);
 }

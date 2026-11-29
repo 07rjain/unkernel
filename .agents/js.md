@@ -505,7 +505,7 @@ parts that are easy to get wrong.
 ## Worker mode (`createKernel({ worker: true })`)
 
 - Works on Node and in browsers, with disks, network, display, evdev,
-  sound, the camera, vsock, shm and serial ports. Owner side `js/core/worker-host.ts`
+  sound, the camera, vsock, shm, serial ports and USB. Owner side `js/core/worker-host.ts`
   (`WorkerKernel`), worker side `js/core/worker-serve.ts` (`serveKernel()`,
   which calls `createKernelOn()`, so defaults, progress and errors match
   inline mode), messages `js/core/worker-protocol.ts`; all universal, no
@@ -1728,6 +1728,95 @@ parts that are easy to get wrong.
   H4StreamController; in `pnpm test`), and `pnpm test:bluetooth`, which adds
   the kernel end to end (`test/bluetooth.test.ts` with
   `test/bluetooth/kwbt.c`).
+## USB (`js/core/usb.ts`, `usb-fake.ts`, `js/web/usb.ts`)
+
+- The host side of kwusb (a host controller with USB 2.0 and USB 3 root
+  hubs; kernel/devices.md), described at the top of usb.ts. `usb: true`
+  (4 ports), a count (1 to 8) or `{ ports, attach, hiddenClasses }`;
+  without it `wasm_driver_usb_init` answers -ENODEV. `UsbDevice`
+  (`Kernel.usb`) is the kernel's end: the imports (none suspends), IRQ 13,
+  the port status words, and the URBs between submit and reap (their
+  segment addresses). It copies OUT data at submit and writes IN data,
+  isochronous results and the records at reap, never at another time,
+  and a cancel drops a completion not yet reaped. `UsbHost` is the
+  devices' end and the API (`vm.usb`, `Usb`: attach() (a promise: the
+  device is opened and its descriptors read first), detach(), state(),
+  onChange()), always on the kernel's thread; the two call each other
+  directly.
+- Translation (usb.ts header): SET_ADDRESS, GET_DESCRIPTOR of the device
+  and configuration descriptors, GET_CONFIGURATION, GET_INTERFACE,
+  SET_SEL and SET_ISOCH_DELAY are answered on the host;
+  SET_CONFIGURATION is `selectConfiguration()` and claims of the shown
+  interfaces, SET_INTERFACE `selectAlternateInterface()`,
+  CLEAR_FEATURE(ENDPOINT_HALT) `clearHalt()`; the rest passes through
+  `controlTransferIn/Out`. A port reset is answered at once until the
+  guest configured the device (usbcore resets twice while enumerating, and
+  the browser has enumerated it), later it is `reset()`. Control requests
+  and those operations run one at a time per device; each endpoint's
+  transfers run concurrently and complete in order.
+- Protected classes (WebUSB's: audio, HID, mass storage, hub, smart card,
+  video, audio/video, wireless controller; `USB_PROTECTED_CLASSES`) are
+  hidden: `filterConfig()` drops their interface descriptors (every
+  alternate setting) with what follows each up to the next interface or
+  association descriptor, and association descriptors starting at one;
+  interface numbers stay, bNumInterfaces counts what is left; requests
+  to them stall. Hiding rather than failing their transfers: no guest
+  driver binds to what no transfer could reach, and claim failures of a
+  WebUSB device stay rare (an interface the OS holds).
+- IN endpoints: URBs wait in order, results go to them in order, and a
+  result no URB waits for is parked. A cancelled URB's transferIn stays
+  pending (WebUSB cannot stop it) and counts as a spare read, so the next
+  URB issues no new one; what it brings goes to that URB, and a result
+  bigger than the URB that takes it is split, the rest parked
+  (`test/usb-host.test.ts`). An epoch per endpoint drops what pending
+  reads bring after selectConfiguration, selectAlternateInterface or
+  reset (they abort them); clearHalt drops parked stalls only.
+- Speed: `deriveSpeed()` (bcdUSB, bMaxPacketSize0, endpoint sizes and
+  intervals; the heuristics are at the function); attach's `speed`
+  overrides it. Status: stall -EPIPE, babble -EOVERFLOW, a rejection
+  -EPROTO (logged, 20 per device), a device gone -ESHUTDOWN for
+  everything in flight, a missing isochronous method -ENOSYS.
+- Worker mode: UsbDevice and UsbHost are in the kernel's worker
+  (`createKernelOn` with `usb.bridge`, `UsbWorkerSide`); the owner's API is
+  `UsbRemote` (`WorkerKernel.usb`), "usb" messages both ways. attach() asks
+  the backend's `workerKey()` (WebUsbBackend: its ids, when no other
+  granted device has the same); with one, the worker opens the device
+  through its own `navigator.usb.getDevices()` (`openWebUsbByKey`, the web
+  worker entry's `openUsb`) and drives it there, no hop per transfer
+  (`runs: "worker"`). Otherwise, or when that fails, the backend stays on
+  the owner and the worker drives a `RemoteUsbBackend` whose every call is
+  a "call" message answered by a "reply" (data transferred; `runs:
+  "owner"`). The worker posts its state at each change and with the stats
+  (every 500 ms). WebUSB in dedicated workers: the spec's `USB` is
+  `[Exposed=(Worker,Window)]` and `requestDevice()` `[Exposed=Window]`;
+  Chromium's blink (webusb/usb.cc, main, read 2026-11-29) allows
+  `getDevices()` in a dedicated worker behind the runtime feature
+  WebUSBOnDedicatedWorkers (its intent to ship is from 2018) and rejects
+  `requestDevice()` outside a window. Whether stable Chrome has the
+  feature on was not checked in a browser; where the worker has no
+  `navigator.usb`, `openWebUsbByKey` finds nothing and the device runs on
+  the owner.
+- Snapshots: `DeviceSnapshots.usb` is the port count and the slots with a
+  device; a restore raises a connection change for those (the kernel's
+  restore notifier disconnects them and gives every URB back). Not a
+  checked device kind.
+- Backends: `WebUsbBackend` (`webUsbBackend(device)`, js/web/usb.ts: a thin
+  adapter; selectConfiguration() skips the current configuration;
+  listen() is navigator.usb's "disconnect" for this device), and
+  `FakeUsbBackend` (usb-fake.ts: WebUSB's rules, a bulk loopback, interrupt
+  and isochronous IN, a HID interface, vendor requests, stall, error
+  injection, unplug, a record of every call; full, high or super speed).
+  The CLI's `--usb` attaches one to port 1. Node has no real USB device.
+- Throughput of the fake's bulk loopback (2026-11-29, i7-10700K, Node
+  24.22, `usbtest bench 64`: 64 MiB, 4 URBs of 256 KiB each way, 4 runs):
+  UP inline 267-431 MB/s, UP in a worker 102-149 MB/s, 2 CPUs in a
+  worker 80-105 MB/s; in worker mode the fake runs on the owner (over
+  messages), which a WebUSB device opened in the worker does not; a real
+  device's limit is its bus (USB 2.0 bulk, 30-40 MB/s).
+- Test: `pnpm test:usb-host` (`test/usb-host.test.ts`, no kernel: the
+  imports on a memory of their own against the fake, inline and across a
+  MessageChannel; in `pnpm test`), and `pnpm test:usb`, which adds the
+  kernel end to end (`test/usb.test.ts` with `test/usb/usbtest.c`).
 
 ## virtio and virtio-gpu (`js/core/virtio.ts`, `virtio-gpu.ts`)
 

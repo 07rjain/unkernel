@@ -13,6 +13,7 @@ export { NetStack } from "../core/net.ts";
 export { FakeSerialBackend } from "../core/serial.ts";
 export { FakeGattCentral, fakeDemoPeripheral } from "../core/bluetooth-gatt.ts";
 export { VirtualLeController } from "../core/bluetooth-le.ts";
+export { FakeUsbBackend } from "../core/usb-fake.ts";
 export { formatProfile, symbolizeProfile } from "../core/profile.ts";
 export { createImageFromKwsparse, openDisk } from "./disk.ts";
 export { distroFetcher, isCheckout } from "./distro-fetch.ts";

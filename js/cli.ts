@@ -32,7 +32,7 @@ import type { FetchDistroProgress } from "./node/distro-fetch.ts";
 // 2026-11-22). Not in the SDK: only this entry turns it on.
 nodeModule.enableCompileCache?.();
 const {
-	BTN_LEFT, BTN_MIDDLE, BTN_RIGHT, FakeGattCentral, FakeSerialBackend, KernelInstance, VirtualLeController, fakeDemoPeripheral, NetStack, bundledBoot, cliCamera, cliSound, cliSoundIn, createImageFromKwsparse, createKernelOn,
+	BTN_LEFT, BTN_MIDDLE, BTN_RIGHT, FakeGattCentral, FakeSerialBackend, FakeUsbBackend, KernelInstance, VirtualLeController, fakeDemoPeripheral, NetStack, bundledBoot, cliCamera, cliSound, cliSoundIn, createImageFromKwsparse, createKernelOn,
 	decodeSnapshot, directBackend, distroFetcher, domCodeToLinux, encodeSnapshot, formatProfile, frameToPpm, isCheckout,
 	moduleIsMemory64, nodeFs, nodePlatform, openDisk, serveWasiPrograms, smpKernelFromBundle, symbolizeProfile, tailscaleArgs, wispBackend,
 } = await import("./node/cli-imports.ts");
@@ -53,7 +53,7 @@ const USAGE = `Usage: unkernel [kernel.wasm | --kernel kernel.wasm] [--distro al
        [--tailscale] [--tailscale-authkey KEY] [--tailscale-state FILE] [--tailscale-login-server URL]
        [--tailscale-hostname NAME] [--tailscale-accept-routes] [--tailscale-rewrite]
        [--tailscale-exit-node NAME]
-       [--sound | --sound-wav FILE] [--sound-in | --sound-in-wav FILE] [--camera[=h264]] [--no-vsock] [--shm] [--serial] [--bluetooth] [--worker[=shared|messages]] [--cpus N]
+       [--sound | --sound-wav FILE] [--sound-in | --sound-in-wav FILE] [--camera[=h264]] [--no-vsock] [--shm] [--serial] [--bluetooth] [--usb] [--worker[=shared|messages]] [--cpus N]
        [--mount HOSTDIR:GUESTPATH[:ro]]... [--forward HOSTPORT:GUESTPORT]... [--wasi]
        [--restore FILE]
 
@@ -254,6 +254,11 @@ controller, VirtualLeController) whose only device is a fake BLE peripheral,
 a loopback characteristic that notifies what is written to it). BlueZ in the
 guest (apt install bluez; bluetoothctl) scans, connects and uses it. There is
 no real Bluetooth on Node; the page attaches the browser's Web Bluetooth.
+--usb gives the guest a USB host controller (kwusb: a root hub with 4 ports)
+with the SDK's test device on port 1 (FakeUsbBackend: a vendor-class bulk
+loopback, an interrupt IN endpoint and an isochronous one, and a HID interface
+that is hidden as WebUSB would make it; lsusb shows 1209:0001). Node has no
+real USB device; the page attaches WebUSB devices.
 
 Interactive when stdin is a TTY (raw mode; Ctrl-] quits). With --input, the text
 is typed into the console after boot (\\n = Enter, ^C = Ctrl-C, {N} = pause N
@@ -675,6 +680,7 @@ try {
 		shm: flag("shm"),
 		serial: flag("serial") ? { attach: [new FakeSerialBackend()] } : undefined,
 		bluetooth: flag("bluetooth") ? { attach: new VirtualLeController({ central: new FakeGattCentral([fakeDemoPeripheral()]), address: "02:6B:77:62:74:01", label: "Fake Bluetooth" }) } : undefined,
+		usb: flag("usb") ? { attach: [new FakeUsbBackend()] } : undefined,
 		mounts,
 		restore,
 		distro,

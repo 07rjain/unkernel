@@ -44,7 +44,7 @@ import { isVisible, useWm, wm, wm$ } from "./wm.ts";
 export type AppId = "settings" | "system";
 
 export const SECTION_APP: Record<Tab, AppId> = {
-	boot: "settings", distro: "settings", storage: "settings", network: "settings", display: "settings", serial: "settings", bluetooth: "settings", desktop: "settings", session: "settings",
+	boot: "settings", distro: "settings", storage: "settings", network: "settings", display: "settings", serial: "settings", bluetooth: "settings", usb: "settings", desktop: "settings", session: "settings",
 	keys: "settings", about: "settings", guest: "settings",
 	status: "system", env: "system", log: "system", errors: "system",
 };

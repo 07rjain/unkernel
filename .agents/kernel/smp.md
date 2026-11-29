@@ -355,6 +355,11 @@ if one is called there (js.md). So:
     workqueue's kworkers run anywhere) queues the packet and raises
     `WASM_IRQ_BT` on CPU 0, whose handler sends the queue; the attach and
     receive work items run on CPU 0.
+  - kwusb: no process-context calls. An enqueue, a dequeue or a port
+    reset (any context) on another CPU queues its URB, cancel or reset and
+    raises `WASM_IRQ_USB` on CPU 0, whose handler sends them in order (an
+    endpoint's URBs keep their order: CPU 0 itself submits behind a
+    non-empty queue); its port work item runs on CPU 0.
   - kwsnd: open, prepare and close send their event through it. Each
     stream's timer (playback, capture) is pinned to CPU 0 (`HRTIMER_MODE_REL_PINNED`). A trigger (atomic) on
     another CPU leaves its start or stop in the stream and queues a work

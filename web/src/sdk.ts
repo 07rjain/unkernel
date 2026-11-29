@@ -24,6 +24,8 @@ export { serveWasiPrograms } from "../../js/web/wasi.ts";
 export { WebSerialBackend, serialPortLabel, webSerial, webSerialBackend, webSerialBlocker } from "../../js/web/serial.ts";
 export type { WebSerialPort } from "../../js/web/serial.ts";
 export { WEB_BLUETOOTH_BLOCKLIST, WebBluetoothCentral, webBluetooth, webBluetoothAvailable, webBluetoothBlocker } from "../../js/web/bluetooth.ts";
+export { WebUsbBackend, webUsb, webUsbBackend, webUsbBlocker } from "../../js/web/usb.ts";
+export type { WebUsbDevice } from "../../js/web/usb.ts";
 
 /**
  * The kernel the page runs on one CPU: the base bundle (vmlinux32.wasm +

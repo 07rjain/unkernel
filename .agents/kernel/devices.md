@@ -3,16 +3,16 @@
 The kernel side of each host device. Host sides are in js.md, SMP paths
 in smp.md (Devices), imports and IRQ numbers in kernel.md.
 
-Display, input, sound, camera, vsock, shm, kwvirtio, kwserial and kwbt are lazy: each
-`_init` import returns < 0 (kwvirtio, kwserial, kwbt: <= 0) when the host has no such
+Display, input, sound, camera, vsock, shm, kwvirtio, kwserial, kwbt and kwusb are lazy: each
+`_init` import returns < 0 (kwvirtio, kwserial, kwbt, kwusb: <= 0) when the host has no such
 device, and then nothing is registered.
 Display, input and sound allocate nothing until a program opens the
 device, and the host is told on open and close; the camera tells the host
 only at STREAMON and STREAMOFF. None of these imports suspends. A new
 device adds only its own imports (diff the module's imports against a
 build without it). The CLI offers vsock by default and display, sound,
-the camera, shm, virtio-gpu, serial ports and Bluetooth on request (`--display`,
-`--sound`, `--camera`, `--shm`, `--gpu`, `--serial`, `--bluetooth`); the page offers all but shm and virtio-gpu.
+the camera, shm, virtio-gpu, serial ports, Bluetooth and USB on request (`--display`,
+`--sound`, `--camera`, `--shm`, `--gpu`, `--serial`, `--bluetooth`, `--usb`); the page offers all but shm and virtio-gpu.
 
 Sizes (lowered kernel): display +37 KiB, input +49 KiB, sound +142 KiB
 (30 KiB of it OSS; capture adds 871 bytes, 2026-11-29), vsock +45 KiB (+15.7 KB gzip), kwshm +6 KiB (+1.8 KB
@@ -24,6 +24,8 @@ H.264 and its controls 2,364 bytes of it, +1.1 KB gzip, no import;
 kwserial with serial_core +40.9 KB (+14.5 KB gzip -9; 2026-11-28).
 kwbt with the Bluetooth core and its crypto +589 KB (+193 KB gzip -9;
 2026-11-29, config.md).
+kwusb with usbcore, usbfs and four USB serial drivers +281.8 KB (+95.7 KB
+gzip -9; 2026-11-29, config.md).
 
 ## Console (hvc_wasm)
 
@@ -497,7 +499,8 @@ There is no udev: the kw layer's rc gives `card*` to video (0660) and
 serial ports (Web Serial's in a browser) as `/dev/ttyACM0` to `ttyACM3` on
 serial_core, one per port `wasm_driver_serial_init()` offers (1..4). No
 8250 and no console on them; the major is dynamic. The name is cdc_acm's
-(this kernel has no USB), so that serial programs list the ports: pyserial
+(this kernel has no cdc_acm: a CDC ACM device on kwusb gets no tty), so
+that serial programs list the ports: pyserial
 (3.5) globs ttyACM* among others and drops ports whose sysfs parent is on
 the platform bus, which these are not (the parent is serial_core's port
 device, on serial-base); it lists all four, with or without a device
@@ -644,6 +647,97 @@ the parent is the platform device `kwbt`.
   a remote disconnect, a detach while connected, a new controller; no
   adapter without the option, a host without the imports, a restored
   snapshot's replaced hci0).
+## kwusb (USB host controller)
+
+`drivers/usb/host/kwusb.c`, host `js/core/usb.ts`: a USB host controller
+whose URBs the host serves (WebUSB devices in a browser), so usbcore,
+usbfs and the USB drivers run unmodified. A platform device `kwusb` with
+two `usb_hcd`s sharing it (HCD_SHARED): bus 1 a USB 2.0 root hub
+(`has_tt`, low, full and high speed devices), bus 2 a USB 3 root hub
+(SuperSpeed), each with `wasm_driver_usb_init()` ports (1..8; the SDK
+offers 4); a slot's device is on the hub of its speed, with the same port
+number. No hubs below the root hubs (usbcore refuses URBs for a device
+whose parent is not a root hub).
+
+- Imports (`wasm_driver_usb_*`): `init`; `submit(xfer)`: a `struct
+  kwusb_xfer` (host ABI, in kwusb.c: id, slot, endpoint address, type,
+  flags `ZERO_PACKET` and `SHORT_NOT_OK`, length, segment count, wMaxPacketSize,
+  interval, isochronous packet count, the setup packet's and the
+  isochronous table's addresses, then `{addr, len}` segments) that the
+  host reads during the call, copying OUT data out of guest memory then;
+  0 or a negative errno (no device in the slot: -ENODEV), which
+  urb_enqueue returns. `reap(done, max)`: up to `max` 16-byte `struct
+  kwusb_done` records (id, status, actual length, isochronous error
+  count); before it returns, the host writes each one's IN data into the
+  URB's segments and the isochronous packets' actual lengths and
+  statuses into `urb->iso_frame_desc`. `cancel(id)`: the host forgets the
+  URB, including a completion it had not handed over yet, and writes
+  nothing for it afterwards. `changed()`: a bit per slot with port events;
+  `port(slot)`: connected (bit 0), the speed (bits 1-3, `enum
+  usb_device_speed`), and events the read clears: a connection change
+  (bit 8, also when a device went and another came between two reads)
+  and a finished reset (bit 9); `port_op(slot, op)`: a port reset (op 1),
+  answered 1 when done at once, 0 when the host reports its end later
+  (bit 9), < 0 with no device. None suspends; each is called with
+  `kwusb_lock` held and interrupts off.
+- One IRQ for everything, `WASM_IRQ_USB` (13). The handler hands the host
+  what other CPUs queued, sends their cancels and resets, reaps in
+  batches of 64 and updates the ports, then gives the URBs back
+  (`usb_hcd_giveback_urb()`, no HCD_BH: completion handlers run in the
+  handler, interrupts off) and polls the root hubs (`uses_new_polling`,
+  no timer: an idle machine has no periodic USB work).
+- Data: no HCD_DMA, so usbcore maps nothing and `transfer_buffer` is the
+  kernel address the host copies to and from; `sg_tablesize` is ~0 with
+  `no_sg_constraint`, and an URB's scatterlist goes as segments
+  (`sg_virt()`), so usbfs submits a large bulk transfer as one URB of
+  16 KiB pieces (USBDEVFS_CAP_BULK_SCATTER_GATHER; libusb then submits a
+  transfer whole). usbfs's mmap buffers are `kmalloc` pages mapped with
+  `remap_pfn_range()` (hcd_buffer_alloc_pages without DMA).
+- Dequeue: `usb_hcd_check_unlink_urb()`, then on CPU 0 `cancel` and the
+  giveback at once, with the unlink status; elsewhere the URB waits on a
+  cancel list for CPU 0 (it may still complete meanwhile; usbcore gives
+  the unlink status either way). The host cannot stop a WebUSB transfer:
+  it keeps what it brings for the endpoint's next URB (js.md, USB).
+- Ports: the root hubs' status words live here (vhci_hcd's model). A
+  connection sets CONNECTION and C_CONNECTION; a port reset clears ENABLE,
+  asks the host (`port_op`) and enables the port (with LOW_SPEED or
+  HIGH_SPEED on bus 1) when the host says it ended; only an enabled port
+  takes URBs (-ENODEV otherwise). Suspend (bus 1) resumes at once; power,
+  link state, U1/U2 timeouts and the BOS descriptor of bus 2 are kept or
+  answered here. No CONFIG_PM in this kernel, so no bus suspend.
+- Snapshots: the park restore notifier gives every URB back with
+  -ESHUTDOWN, disconnects every port that had a device and reads all
+  ports from the host again (a work item on CPU 0; also run once at
+  probe, for devices attached before the handler was registered), so a
+  restored guest sees its devices unplugged (parking.md).
+- SMP: an enqueue, dequeue or port reset on another CPU, in any context,
+  is queued (submits in one list, so an endpoint's URBs keep their
+  order) and raises `WASM_IRQ_USB` on CPU 0 (smp.md).
+- Allocates nothing without host ports. With them: the two buses and root
+  hubs, a 16-byte header and 16 bytes a segment per URB in flight (from
+  the submitter's `mem_flags`), an IDR of the ids. usbcore itself
+  (usbfs, the hub driver) registers at boot either way. A device attached
+  and enumerated took about 210 KiB more RAM (88 KiB of it slab), the
+  build 92 KiB less RAM available at boot (2026-11-29).
+- No udev: devtmpfs makes `/dev/bus/usb/BBB/DDD` (and a USB serial
+  driver's `/dev/ttyUSB*`) when a device comes, root's with mode 0600, and
+  the kw layer's rc, which runs at boot only, does not change them: on the
+  distro images only root opens them (guest.md).
+- kw_defconfig: USB_SUPPORT, USB, USB_KWUSB_HCD, USB_SERIAL with
+  FTDI_SIO, CP210X, CH341 and PL2303; not USB_ACM (kwserial is
+  ttyACM), HID, USB_STORAGE, sound or video class drivers (WebUSB cannot
+  claim those classes), USB_NET_DRIVERS or SND_USB (menus with nothing
+  on).
+- Check: `pnpm test:usb` (the host's unit tests and `test/usb.test.ts`:
+  `test/usb/usbtest.c` on usbfs against FakeUsbBackend, on the UP kernel
+  and on 2 CPUs in worker mode with the program on CPU 1: descriptors with
+  the HID interface hidden, control, bulk loopback of 4 MiB in one URB and
+  8 MiB with URBs in flight, a zero-length packet, a short read,
+  interrupt IN, an unlinked IN whose data reaches the next URB, stall and
+  CLEAR_HALT, isochronous IN, USBDEVFS_RESET, URBs pending at an unplug
+  (ESHUTDOWN), a new device in the port; a SuperSpeed and a full-speed
+  device; no controller without the option; a restored snapshot's
+  ESHUTDOWN).
 
 ## 9p (host file systems)
 

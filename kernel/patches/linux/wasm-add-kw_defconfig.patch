@@ -30,9 +30,9 @@ calls.
 
 Signed-off-by: Pooya Parsa <pooya@pi0.io>
 ---
- arch/wasm/configs/kw_defconfig  | 228 ++++++++++++++++++++++++++++++++
+ arch/wasm/configs/kw_defconfig  | 243 ++++++++++++++++++++++++++++++++
  arch/wasm/configs/kw_smp.config |   4 +
- 2 files changed, 232 insertions(+)
+ 2 files changed, 247 insertions(+)
  create mode 100644 arch/wasm/configs/kw_defconfig
  create mode 100644 arch/wasm/configs/kw_smp.config
 
@@ -40,7 +40,7 @@ diff --git a/arch/wasm/configs/kw_defconfig b/arch/wasm/configs/kw_defconfig
 new file mode 100644
 --- /dev/null
 +++ b/arch/wasm/configs/kw_defconfig
-@@ -0,0 +1,228 @@
+@@ -0,0 +1,243 @@
 +# unkernel: wasm64 kernel, emulated arm64 user mode (kwemu)
 +# CONFIG_LOCALVERSION_AUTO is not set
 +CONFIG_DEFAULT_HOSTNAME="unkernel"
@@ -203,7 +203,22 @@ new file mode 100644
 +# CONFIG_MEDIA_CAMERA_SUPPORT is not set
 +# CONFIG_MEDIA_PLATFORM_SUPPORT is not set
 +CONFIG_VIDEO_KWCAM=y
-+# CONFIG_USB_SUPPORT is not set
++# kwusb: the host's USB devices (WebUSB in a browser) on a virtual host
++# controller, for usbfs programs (libusb: adb, fastboot, dfu-util,
++# openocd, rtl-sdr) and USB serial adapters (/dev/ttyUSB*: FTDI, CP210x,
++# CH34x, PL2303). No class drivers for what WebUSB cannot claim (HID,
++# storage, audio, video), and no cdc_acm: kwserial's ports are ttyACM
++CONFIG_USB_SUPPORT=y
++CONFIG_USB=y
++CONFIG_USB_KWUSB_HCD=y
++CONFIG_USB_SERIAL=y
++CONFIG_USB_SERIAL_FTDI_SIO=y
++CONFIG_USB_SERIAL_CP210X=y
++CONFIG_USB_SERIAL_CH341=y
++CONFIG_USB_SERIAL_PL2303=y
++# menus with nothing on in them
++# CONFIG_USB_NET_DRIVERS is not set
++# CONFIG_SND_USB is not set
 +# kwvirtio: virtio devices of the host (only virtio-gpu so far), when it
 +# offers them; no other virtio transport or device driver
 +CONFIG_VIRTIO_MENU=y

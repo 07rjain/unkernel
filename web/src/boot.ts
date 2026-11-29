@@ -52,6 +52,7 @@ import { attachWayland, waylandApi } from "./wayland.ts";
 import { attachTailscale, onTailscaleEvent, tailscaleCheck, tailscaleSpec } from "./tailscale.ts";
 import { attachSerial } from "./serial.ts";
 import { attachBluetooth } from "./bluetooth.ts";
+import { attachUsb } from "./usb.ts";
 import {
 	BootError, ConsoleRouter, KernelInstance, SnapshotCommitError, WorkerKernel, bundledBoot, createAudioIn, createAudioOut, createCamera, createKernel, loadKernelModule, openDistroDisk, serveWasiPrograms, snapshotDiskMismatch,
 	type BlockDevice, type DistroDisk, type BootProgress, type DiskSpec, type DiskState, type DownloadProgress, type Kernel, type KernelHandle, type KernelSnapshot, type SnapshotHoldDecision,
@@ -1692,6 +1693,8 @@ export function start(): void {
 			serial: true,
 			// kwbt, for the adapter chosen in Settings (bluetooth.ts); the guest has no hci0 until one is attached.
 			bluetooth: true,
+			// A USB root hub, for WebUSB devices attached later (usb.ts); nothing until one is.
+			usb: true,
 		};
 		// The network: Wisp (net.ts), as a spec in worker mode or with the Tailscale node (which runs on
 		// this thread in both modes; the SDK bridges its packets to the worker), else a NetStack here.
@@ -1823,6 +1826,8 @@ export function start(): void {
 		attachSerial(vm, (l) => ui.hostLog(l));
 		// Bluetooth (bluetooth.ts): the chosen adapter as the guest's hci0, and Add device in Settings.
 		attachBluetooth(vm, (l) => ui.hostLog(l));
+		// USB devices (usb.ts): the WebUSB devices allowed before, and Connect in Settings.
+		attachUsb(vm, (l) => ui.hostLog(l));
 		// Wayland apps (wayland.ts): wland's relay connects to vsock port 1023 when the guest's first Wayland app starts.
 		const stopWayland = attachWayland(vm, (l) => ui.hostLog(l));
 		KW.wayland = waylandApi;

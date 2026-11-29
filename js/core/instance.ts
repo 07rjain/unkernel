@@ -18,6 +18,7 @@ import { VsockHost, type Vsock, type VsockStats } from "./vsock.ts";
 import { inlineShm, type Shm, type ShmClient, type ShmStats } from "./shm.ts";
 import { SerialHost, serialPorts, type Serial, type SerialOption, type SerialStats } from "./serial.ts";
 import { BluetoothHost, type Bluetooth, type BluetoothOption, type BluetoothStats } from "./bluetooth.ts";
+import { UsbHost, UsbWorkerSide, attachUsbBackends, usbPorts, type Usb, type UsbOption, type UsbStats } from "./usb.ts";
 import type { GpuBackend, VirtioGpuStats } from "./virtio-gpu.ts";
 import { attachOn, connectOn, execOn, spawnOn, ttySessions, type AttachOptions, type ConnectOptions, type ExecOptions, type ExecResult, type GuestSocket, type PipeOptions, type Pty, type PtyOptions, type Subprocess, type TtySessionSnapshot } from "./tty.ts";
 import { fetchOver } from "./http.ts";
@@ -250,6 +251,19 @@ export interface CreateKernelOptions {
 	 */
 	bluetooth?: boolean | BluetoothOption;
 	/**
+	 * USB devices (kwusb, usb.ts): the guest gets a USB host controller
+	 * whose root hub has 4 ports (or `ports`, up to 8), and `usb` on the
+	 * instance attaches a device to a port (a WebUSB USBDevice through
+	 * webUsbBackend() in browsers, FakeUsbBackend anywhere) and detaches it,
+	 * at any time. The guest enumerates and configures it as on hardware;
+	 * interfaces of the classes WebUSB keeps from pages (HID, storage,
+	 * audio, video...) are hidden from it. true, a port count, or options
+	 * (`attach` gives devices at boot). Default false: the kernel registers
+	 * no controller. In worker mode the devices run in the kernel's worker
+	 * where they can (WebUSB there), else on this thread.
+	 */
+	usb?: boolean | number | UsbOption;
+	/**
 	 * A virtio-gpu device (kwvirtio, virtio-gpu.ts): the guest gets
 	 * /dev/dri/card0 and renderD128 (driver virtio_gpu), and while a client
 	 * has a framebuffer on its scanout, frame() and `display` show that
@@ -444,6 +458,7 @@ export interface InstanceStats extends KernelStats {
 	shm?: ShmStats;
 	serial?: SerialStats;
 	bluetooth?: BluetoothStats;
+	usb?: UsbStats;
 	/** virtio-gpu (gpu option): commands, transfers, flushes. */
 	gpu?: VirtioGpuStats;
 }
@@ -634,6 +649,11 @@ export interface KernelHandle {
 	 */
 	readonly bluetooth: Bluetooth | undefined;
 	/**
+	 * With the usb option: attach() and detach() devices on the guest's
+	 * root hub and watch them (state(), onChange()).
+	 */
+	readonly usb: Usb | undefined;
+	/**
 	 * How input and frames reach the kernel: "inline" (this thread),
 	 * "messages" or "shared" (worker mode; see WorkerOption.shared).
 	 */
@@ -693,6 +713,9 @@ export class KernelInstance implements KernelHandle {
 	#shm: ShmClient | undefined;
 	#serial: SerialHost | undefined;
 	#bluetooth: BluetoothHost | undefined;
+	#usb: UsbHost | undefined;
+	/** @internal Worker mode, in the worker: the bridge to the owner's UsbRemote. */
+	usbWorker: UsbWorkerSide | undefined;
 	#mounts = new MountTable(undefined, () => {});
 	#commands = new CommandTable(undefined, () => {});
 	#gl: GlHost | undefined;
@@ -719,6 +742,8 @@ export class KernelInstance implements KernelHandle {
 			this.#shm?.shutdown();
 			this.#serial?.shutdown();
 			this.#bluetooth?.shutdown();
+			if (this.usbWorker) this.usbWorker.shutdown();
+			else this.#usb?.shutdown();
 			this.#closeNet();
 			void this.#tailscale?.close();
 			this.#out.close();
@@ -890,6 +915,16 @@ export class KernelInstance implements KernelHandle {
 		this.#serial = host;
 	}
 
+	/** @internal The USB devices' end, when the usb option is set. */
+	attachUsb(host: UsbHost | undefined): void {
+		this.#usb = host;
+	}
+
+	/** With the usb option: the guest's USB devices (usb.ts UsbHost). */
+	get usb(): UsbHost | undefined {
+		return this.#usb;
+	}
+
 	/** With the serial option: the guest's serial ports (serial.ts SerialHost). */
 	get serial(): SerialHost | undefined {
 		return this.#serial;
@@ -1031,6 +1066,7 @@ export class KernelInstance implements KernelHandle {
 			shm: this.#shm?.stats,
 			serial: this.#serial?.stats,
 			bluetooth: this.#bluetooth?.stats,
+			usb: this.#usb?.stats,
 			gpu: k.gpu ? { ...k.gpu.stats } : undefined,
 		};
 	}
@@ -1167,6 +1203,7 @@ export async function createKernelOn(platform: Platform, opts: CreateKernelOptio
 		const vm = await createKernelInWorker(platform, opts, progress, glPrep?.gpu, mounts, cameraStore);
 		if (vm.serial) attachSerialBackends(vm.serial, typeof opts.serial === "object" ? opts.serial.attach : undefined, opts.log ?? ((m: string) => console.error(m)));
 		if (vm.bluetooth && typeof opts.bluetooth === "object" && opts.bluetooth.attach) attachBluetoothController(vm.bluetooth, opts.bluetooth.attach, opts.log ?? ((m: string) => console.error(m)));
+		if (vm.usb) attachUsbBackends(vm.usb, typeof opts.usb === "object" ? opts.usb.attach : undefined, opts.log ?? ((m: string) => console.error(m)));
 		vm.startMounts(mounts);
 		vm.startCommands(commands);
 		vm.attachGl(startGl(glPrep, vm.vsock, opts.log ?? ((m: string) => console.error(m))));
@@ -1234,6 +1271,11 @@ export async function createKernelOn(platform: Platform, opts: CreateKernelOptio
 		log,
 		send: (ops) => { for (const m of ops) kernelRef?.bluetooth.receive(m); },
 	}) : undefined;
+	// kwusb: the devices next to the kernel, on this thread (in worker mode too: the worker's side of
+	// the bridge drives this UsbHost for the owner).
+	const nUsb = usbPorts(opts.usb);
+	const usbOpt = typeof opts.usb === "object" ? opts.usb : undefined;
+	const usbHost = nUsb ? new UsbHost({ ports: nUsb, log, hiddenClasses: usbOpt?.hiddenClasses }) : undefined;
 	const vsock = vopt && !raw ? new VsockHost({
 		send: (pkt) => kernelRef?.vsock.deliver(pkt),
 		bufferSize: typeof vopt === "object" ? vopt.bufferSize : undefined,
@@ -1277,6 +1319,7 @@ export async function createKernelOn(platform: Platform, opts: CreateKernelOptio
 			onSerial: serialOpt?.raw ? serialOpt.raw.send : serialHost && ((m) => serialHost.receive(m)),
 			bluetooth: !!opts.bluetooth,
 			onBluetooth: btOpt?.raw ? btOpt.raw.send : btHost && ((m) => btHost.receive(m)),
+			usbPorts: nUsb,
 			log: opts.log,
 			write: (bytes) => {
 				opts.onOutput?.(bytes);
@@ -1303,6 +1346,12 @@ export async function createKernelOn(platform: Platform, opts: CreateKernelOptio
 	if (serialHost) attachSerialBackends(serialHost, serialOpt?.attach, log);
 	instance.attachBluetooth(btHost);
 	if (btHost && btOpt?.attach) attachBluetoothController(btHost, btOpt.attach, log);
+	if (usbHost) {
+		usbHost.device = kernel.usb;
+		instance.attachUsb(usbHost);
+		if (usbOpt?.bridge) instance.usbWorker = new UsbWorkerSide(usbHost, usbOpt.bridge);
+		attachUsbBackends(usbHost, usbOpt?.attach, log);
+	}
 	instance.skippedDisks = skipped;
 	instance.distro = distro?.disk.info;
 	instance.own(owned);

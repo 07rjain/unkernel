@@ -25,6 +25,7 @@ import { VsockHost, type VsockStats } from "./vsock.ts";
 import { ShmClient, ShmError, ShmInPlace, type ShmCall, type ShmCallResult, type ShmLocal } from "./shm.ts";
 import { SerialHost, serialPorts, type SerialOption } from "./serial.ts";
 import { BluetoothHost, type BluetoothOption } from "./bluetooth.ts";
+import { UsbRemote, usbPorts, usbTransfer, type UsbOption } from "./usb.ts";
 import { attachOn, connectOn, execOn, spawnOn, ttySessions, type AttachOptions, type ConnectOptions, type ExecOptions, type ExecResult, type GuestSocket, type PipeOptions, type Pty, type PtyOptions, type Subprocess, type TtySessionSnapshot } from "./tty.ts";
 import { fetchOver } from "./http.ts";
 import { CommandTable, type HostCommand, type parseCommands } from "./commands.ts";
@@ -172,6 +173,8 @@ export interface WorkerKernelOptions {
 	serial?: boolean | number | SerialOption;
 	/** kwbt: the controller (BluetoothHost and the controller object) runs here, the kernel's end in the worker. */
 	bluetooth?: boolean | BluetoothOption;
+	/** kwusb: the devices run in the worker (WebUSB opened there) or on this thread over messages (UsbRemote). */
+	usb?: boolean | number | UsbOption;
 	/** The shared transport's control block (worker-shared.ts), also sent in the boot spec; absent: messages. */
 	shared?: SharedArrayBuffer;
 	/** The console ring (console-ring.ts), also sent in the boot spec: read here. */
@@ -258,6 +261,7 @@ export class WorkerKernel implements KernelHandle {
 	#shm: ShmClient | undefined;
 	#serial: SerialHost | undefined;
 	#bluetooth: BluetoothHost | undefined;
+	#usb: UsbRemote | undefined;
 	#shmCalls = new Map<number, { resolve: (v: ShmCallResult) => void; reject: (e: Error) => void }>();
 	#nextShm = 1;
 	/** shm writes on their way: reads go as messages meanwhile, behind them. */
@@ -385,6 +389,8 @@ export class WorkerKernel implements KernelHandle {
 		}
 		// The controller runs here (Web Bluetooth's objects cannot be posted); its packets cross as "bt" batches.
 		if (opts.bluetooth) this.#bluetooth = new BluetoothHost({ log: opts.log, send: (ops) => post({ t: "bt", ops }) });
+		const nUsb = usbPorts(opts.usb);
+		if (nUsb) this.#usb = new UsbRemote(nUsb, (m, transfer) => post({ t: "usb", m }, transfer ?? usbTransfer(m)), opts.log);
 		this.exited = new Promise((r) => (this.#resolveExit = r));
 		this.started = new Promise((resolve, reject) => {
 			this.#resolveStarted = resolve;
@@ -511,6 +517,9 @@ export class WorkerKernel implements KernelHandle {
 			break;
 		case "bt":
 			if (this.#bluetooth) for (const op of m.ops) this.#bluetooth.receive(op);
+			break;
+		case "usb":
+			this.#usb?.receive(m.m);
 			break;
 		case "gpu": {
 			const gpu = this.#gpu;
@@ -683,6 +692,7 @@ export class WorkerKernel implements KernelHandle {
 		this.#shm?.shutdown();
 		this.#serial?.shutdown();
 		this.#bluetooth?.shutdown();
+		this.#usb?.shutdown();
 		if (!this.#isStarted) this.#rejectStarted(new BootError("boot", res.reason, { cause: res.error }));
 		this.#out.close();
 		// A sync still unanswered was not confirmed by a flush (the worker answers its own
@@ -992,6 +1002,16 @@ export class WorkerKernel implements KernelHandle {
 		return this.#bluetooth;
 	}
 
+	/**
+	 * With the usb option: the guest's USB devices. The devices' end runs in
+	 * the worker, next to the kernel; a WebUSB device the worker can open
+	 * itself is driven there, any other backend on this thread over messages
+	 * (usb.ts UsbRemote).
+	 */
+	get usb(): UsbRemote | undefined {
+		return this.#usb;
+	}
+
 	/** With the sound option: the playback state, as the worker last reported it. */
 	get sound(): { readonly state: SoundState; readonly playing: boolean } | undefined {
 		const s = this.#soundState;
@@ -1161,7 +1181,7 @@ export class WorkerKernel implements KernelHandle {
 	stats(): InstanceStats {
 		const s = this.#stats!;
 		const vsock: VsockStats | undefined = this.#vsock ? { ...this.#vsock.stats } : undefined;
-		return { ...s, vsock, shm: this.#shm?.stats, serial: this.#serial?.stats, bluetooth: this.#bluetooth?.stats, uptimeMs: this.#result || !s.uptimeMs ? s.uptimeMs : s.uptimeMs + performance.now() - this.#statsAt };
+		return { ...s, vsock, shm: this.#shm?.stats, serial: this.#serial?.stats, bluetooth: this.#bluetooth?.stats, usb: this.#usb?.stats, uptimeMs: this.#result || !s.uptimeMs ? s.uptimeMs : s.uptimeMs + performance.now() - this.#statsAt };
 	}
 }
 
@@ -1198,7 +1218,7 @@ export async function createKernelInWorker(platform: Platform, opts: CreateKerne
 	const endpoint = platform.spawnWorker!();
 	const vm = new WorkerKernel(endpoint, {
 		onOutput: opts.onOutput, onProgress: progress, log, onDiskError: opts.onDiskError,
-		display: opts.display ?? (opts.gpu ? true : undefined), onDisplay: opts.onDisplay, onInput: opts.onInput, sound: opts.sound, soundRing, soundIn: opts.soundIn, soundInRing, camera: opts.camera, cameraFrames, cameraStore, cameraChunks, vsock: opts.vsock ?? true, shm: opts.shm, serial: opts.serial, bluetooth: opts.bluetooth, shared,
+		display: opts.display ?? (opts.gpu ? true : undefined), onDisplay: opts.onDisplay, onInput: opts.onInput, sound: opts.sound, soundRing, soundIn: opts.soundIn, soundInRing, camera: opts.camera, cameraFrames, cameraStore, cameraChunks, vsock: opts.vsock ?? true, shm: opts.shm, serial: opts.serial, bluetooth: opts.bluetooth, usb: opts.usb, shared,
 		console: consoleRing, gpu,
 	});
 	// A snapshot's host file systems are served here again before the worker resumes the kernel.
@@ -1258,6 +1278,7 @@ export async function createKernelInWorker(platform: Platform, opts: CreateKerne
 			shm: !!opts.shm,
 			serial: serialPorts(opts.serial) || undefined,
 			bluetooth: !!opts.bluetooth || undefined,
+			usb: usbPorts(opts.usb) || undefined,
 			gpu: gpu ? "virgl" : !!opts.gpu,
 			shared,
 			console: consoleRing,

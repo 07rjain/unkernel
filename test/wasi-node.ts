@@ -138,6 +138,14 @@ async function run(kernelPath: string, initrdPath: string, cmdline = "console=hv
 		wasm_driver_bt_send: () => -ENODEV,
 		wasm_driver_bt_rx_len: () => 0,
 		wasm_driver_bt_recv: () => 0,
+		// kwusb: no controller, so nothing else is called.
+		wasm_driver_usb_init: () => -ENODEV,
+		wasm_driver_usb_port: () => 0,
+		wasm_driver_usb_port_op: () => -ENODEV,
+		wasm_driver_usb_changed: () => 0,
+		wasm_driver_usb_submit: () => -ENODEV,
+		wasm_driver_usb_cancel: () => {},
+		wasm_driver_usb_reap: () => 0,
 		// kwemu's JIT tier (js/core/jit.ts): not offered here, so kwemu
 		// only interprets and never calls the other two.
 		kw_host_jit_caps: () => 0,

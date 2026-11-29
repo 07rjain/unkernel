@@ -268,8 +268,9 @@ user-mode TCP/IP stack in JS), [display, input and
 sound](#display-input-and-sound) (kwfb, kwinput, kwsnd), a
 [camera](#display-input-and-sound) (kwcam, V4L2),
 [vsock](#talk-over-vsock) (kwvsock), [shared memory](#share-memory)
-(kwshm), [serial ports](#serial-ports) (kwserial) and
-[Bluetooth](#bluetooth) (kwbt, an HCI transport).
+(kwshm), [serial ports](#serial-ports) (kwserial),
+[Bluetooth](#bluetooth) (kwbt, an HCI transport) and a [USB host
+controller](#usb-devices) (kwusb).
 
 ### 📊 Benchmarks
 
@@ -608,6 +609,24 @@ controller's H4 through instead, and attaching another controller replaces
 hci0, as replugging a dongle does. Web Bluetooth is in Chromium-based
 browsers; `FakeGattCentral` is a scriptable central for tests (the CLI's
 `--bluetooth`). The page has Bluetooth in Settings, and a Bluetooth app (Tools) that walks a device with bluetoothctl.
+### USB devices
+
+```js
+const vm = await createKernel({ usb: true });             // a USB root hub with 4 ports
+const device = await navigator.usb.requestDevice({ filters: [] }); // WebUSB, in a click handler
+await vm.usb.attach(webUsbBackend(device));               // the guest enumerates it
+// in the guest: lsusb, adb, fastboot, dfu-util, openocd, /dev/ttyUSB0 (FTDI, CP210x, CH34x, PL2303)
+```
+
+The guest's kernel enumerates and configures the device itself; each URB
+goes to WebUSB whole (control, bulk, interrupt and isochronous transfers),
+so libusb programs work through usbfs. Interfaces WebUSB keeps from pages
+(HID, mass storage, audio, video, smart cards) are hidden from the guest.
+Unplugging or `vm.usb.detach(slot)` disconnects it. In worker mode the
+kernel's worker opens the device itself where WebUSB works in workers, so
+transfers stay off your thread.
+`FakeUsbBackend` is a test device (the CLI's `--usb`). The page has no USB
+controls yet.
 
 ### Display, input and sound
 

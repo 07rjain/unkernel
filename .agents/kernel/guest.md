@@ -131,7 +131,8 @@ with one floor: an image from before kwbox does not boot on a base with it
   `/dev/snd/*` to audio, 0660, by group name; `/dev/fuse` and
   `/dev/dri/renderD*` 0666; the host's serial ports `/dev/ttyACM*` to
   dialout but 0666, since the images' user is not in dialout; the drivers
-  make them at boot, none later),
+  make them at boot, none later; kwusb's nodes, `/dev/bus/usb/*/*` and
+  `/dev/ttyUSB*`, come later and stay root's, 0600),
   udev's links `/dev/fd`, `/dev/stdin`, `/dev/stdout` and `/dev/stderr`,
   the camera's udev database entry (`/run/udev/data/c81:0` for kwcam's
   `/dev/video0`: what v4l_id and 60-persistent-v4l.rules would give it,

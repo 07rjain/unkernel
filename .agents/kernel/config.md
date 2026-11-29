@@ -95,6 +95,16 @@
   eight new imports (`wasm_driver_bt_*`) (2026-11-29, clang 22.1.8).
   BT_BREDR off would save 14,008 bytes lowered (3,678 gzip). RFCOMM, BNEP,
   HIDP, UHID, RFKILL and the AF_ALG user APIs are off (devices.md, kwbt).
+- kwusb (devices.md): USB_SUPPORT, USB (usbcore with usbfs, the hub
+  driver; it selects NLS for string descriptors and GENERIC_ALLOCATOR),
+  USB_KWUSB_HCD, USB_SERIAL with FTDI_SIO, CP210X, CH341 and PL2303; the
+  menus USB_NET_DRIVERS and SND_USB off. +281,826 bytes lowered (9,058,407
+  to 9,340,233), +95,733 gzip -n -9 (3,003,492 to 3,099,225), +307,521
+  wasm64, two Wasm pages to the minimum of `env.memory` (172 to 174), 92
+  KiB less RAM available at boot at 2 GiB, seven new imports
+  (`wasm_driver_usb_*`) (2026-11-29, LLVM 22.1.8 and Binaryen 133). Of the
+  objects, usbcore is about 257 KB, the four serial drivers with
+  usbserial 126 KB, kwusb 15 KB.
 - COREDUMP (ELF_CORE follows): the notes come from the ptrace regsets
   (`CORE_DUMP_USE_REGSET`, as arm64), so `gdb prog core` works; +23.5 KB
   lowered (8,553,809 to 8,577,327 bytes), +9.1 KB gzip, +25 KB wasm64,
