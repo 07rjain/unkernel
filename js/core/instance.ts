@@ -17,6 +17,7 @@ import { CameraFrameStore, prepareCamera, type CameraFormat, type CameraOption, 
 import { VsockHost, type Vsock, type VsockStats } from "./vsock.ts";
 import { inlineShm, type Shm, type ShmClient, type ShmStats } from "./shm.ts";
 import { SerialHost, serialPorts, type Serial, type SerialOption, type SerialStats } from "./serial.ts";
+import { BluetoothHost, type Bluetooth, type BluetoothOption, type BluetoothStats } from "./bluetooth.ts";
 import type { GpuBackend, VirtioGpuStats } from "./virtio-gpu.ts";
 import { attachOn, connectOn, execOn, spawnOn, ttySessions, type AttachOptions, type ConnectOptions, type ExecOptions, type ExecResult, type GuestSocket, type PipeOptions, type Pty, type PtyOptions, type Subprocess, type TtySessionSnapshot } from "./tty.ts";
 import { fetchOver } from "./http.ts";
@@ -237,6 +238,18 @@ export interface CreateKernelOptions {
 	 */
 	serial?: boolean | number | SerialOption;
 	/**
+	 * Bluetooth (kwbt, bluetooth.ts): the guest's kernel gets a Bluetooth
+	 * transport, and `bluetooth` on the instance attaches a controller to it
+	 * (the guest has hci0 while one is attached) and detaches it, at any
+	 * time: a VirtualLeController (bluetooth-le.ts) over a GattCentral (the
+	 * browser's Web Bluetooth through WebBluetoothCentral, FakeGattCentral
+	 * anywhere), or a real controller's HCI (H4StreamController). true, or
+	 * options (`attach` gives a controller at boot). Costs nothing until a
+	 * controller is attached. Default false: the kernel registers nothing.
+	 * The controller runs on this thread in worker mode too.
+	 */
+	bluetooth?: boolean | BluetoothOption;
+	/**
 	 * A virtio-gpu device (kwvirtio, virtio-gpu.ts): the guest gets
 	 * /dev/dri/card0 and renderD128 (driver virtio_gpu), and while a client
 	 * has a framebuffer on its scanout, frame() and `display` show that
@@ -430,6 +443,7 @@ export interface InstanceStats extends KernelStats {
 	vsock?: VsockStats;
 	shm?: ShmStats;
 	serial?: SerialStats;
+	bluetooth?: BluetoothStats;
 	/** virtio-gpu (gpu option): commands, transfers, flushes. */
 	gpu?: VirtioGpuStats;
 }
@@ -614,6 +628,12 @@ export interface KernelHandle {
 	 */
 	readonly serial: Serial | undefined;
 	/**
+	 * With the bluetooth option: attach() and detach() a controller (the
+	 * guest's hci0) and watch it (state, onChange()). The controller runs on
+	 * this thread in both modes (in worker mode its packets cross as messages).
+	 */
+	readonly bluetooth: Bluetooth | undefined;
+	/**
 	 * How input and frames reach the kernel: "inline" (this thread),
 	 * "messages" or "shared" (worker mode; see WorkerOption.shared).
 	 */
@@ -638,6 +658,11 @@ export function attachSerialBackends(host: SerialHost, list: SerialOption["attac
 			log(`[serial] ${(e as Error).message}`);
 		}
 	});
+}
+
+/** The bluetooth option's `attach` (one that cannot be attached is logged). */
+export function attachBluetoothController(host: Bluetooth, controller: NonNullable<BluetoothOption["attach"]>, log: (msg: string) => void): void {
+	host.attach(controller).catch((e) => log(`[bluetooth] ${(e as Error)?.message ?? e}`));
 }
 
 function isBackend(n: NetDevice | NetBackend): n is NetBackend {
@@ -667,6 +692,7 @@ export class KernelInstance implements KernelHandle {
 	#vsock: VsockHost | undefined;
 	#shm: ShmClient | undefined;
 	#serial: SerialHost | undefined;
+	#bluetooth: BluetoothHost | undefined;
 	#mounts = new MountTable(undefined, () => {});
 	#commands = new CommandTable(undefined, () => {});
 	#gl: GlHost | undefined;
@@ -692,6 +718,7 @@ export class KernelInstance implements KernelHandle {
 			this.#vsock?.shutdown();
 			this.#shm?.shutdown();
 			this.#serial?.shutdown();
+			this.#bluetooth?.shutdown();
 			this.#closeNet();
 			void this.#tailscale?.close();
 			this.#out.close();
@@ -868,6 +895,16 @@ export class KernelInstance implements KernelHandle {
 		return this.#serial;
 	}
 
+	/** @internal The Bluetooth controller's end, when the bluetooth option is set. */
+	attachBluetooth(host: BluetoothHost | undefined): void {
+		this.#bluetooth = host;
+	}
+
+	/** With the bluetooth option: the guest's Bluetooth controller (bluetooth.ts BluetoothHost). */
+	get bluetooth(): BluetoothHost | undefined {
+		return this.#bluetooth;
+	}
+
 	/** @internal Disks built from specs, closed (after their last save) when the kernel exits. */
 	own(disks: BlockDevice[]): void {
 		this.#owned.push(...disks);
@@ -993,6 +1030,7 @@ export class KernelInstance implements KernelHandle {
 			vsock: this.#vsock ? { ...this.#vsock.stats } : undefined,
 			shm: this.#shm?.stats,
 			serial: this.#serial?.stats,
+			bluetooth: this.#bluetooth?.stats,
 			gpu: k.gpu ? { ...k.gpu.stats } : undefined,
 		};
 	}
@@ -1128,6 +1166,7 @@ export async function createKernelOn(platform: Platform, opts: CreateKernelOptio
 		checkWorkerOptions(platform, opts);
 		const vm = await createKernelInWorker(platform, opts, progress, glPrep?.gpu, mounts, cameraStore);
 		if (vm.serial) attachSerialBackends(vm.serial, typeof opts.serial === "object" ? opts.serial.attach : undefined, opts.log ?? ((m: string) => console.error(m)));
+		if (vm.bluetooth && typeof opts.bluetooth === "object" && opts.bluetooth.attach) attachBluetoothController(vm.bluetooth, opts.bluetooth.attach, opts.log ?? ((m: string) => console.error(m)));
 		vm.startMounts(mounts);
 		vm.startCommands(commands);
 		vm.attachGl(startGl(glPrep, vm.vsock, opts.log ?? ((m: string) => console.error(m))));
@@ -1189,6 +1228,12 @@ export async function createKernelOn(platform: Platform, opts: CreateKernelOptio
 		ports: nSerial, log,
 		send: (ops) => { for (const m of ops) kernelRef?.serial.receive(m); },
 	}) : undefined;
+	// kwbt: the controller here (BluetoothHost), or with bluetooth.raw (the kernel worker) on its owner.
+	const btOpt = typeof opts.bluetooth === "object" ? opts.bluetooth : undefined;
+	const btHost = opts.bluetooth && !btOpt?.raw ? new BluetoothHost({
+		log,
+		send: (ops) => { for (const m of ops) kernelRef?.bluetooth.receive(m); },
+	}) : undefined;
 	const vsock = vopt && !raw ? new VsockHost({
 		send: (pkt) => kernelRef?.vsock.deliver(pkt),
 		bufferSize: typeof vopt === "object" ? vopt.bufferSize : undefined,
@@ -1230,6 +1275,8 @@ export async function createKernelOn(platform: Platform, opts: CreateKernelOptio
 			shm: !!opts.shm,
 			serialPorts: nSerial,
 			onSerial: serialOpt?.raw ? serialOpt.raw.send : serialHost && ((m) => serialHost.receive(m)),
+			bluetooth: !!opts.bluetooth,
+			onBluetooth: btOpt?.raw ? btOpt.raw.send : btHost && ((m) => btHost.receive(m)),
 			log: opts.log,
 			write: (bytes) => {
 				opts.onOutput?.(bytes);
@@ -1254,6 +1301,8 @@ export async function createKernelOn(platform: Platform, opts: CreateKernelOptio
 	if (vsock) instance.attachVsock(vsock);
 	instance.attachSerial(serialHost);
 	if (serialHost) attachSerialBackends(serialHost, serialOpt?.attach, log);
+	instance.attachBluetooth(btHost);
+	if (btHost && btOpt?.attach) attachBluetoothController(btHost, btOpt.attach, log);
 	instance.skippedDisks = skipped;
 	instance.distro = distro?.disk.info;
 	instance.own(owned);

@@ -129,6 +129,15 @@ async function run(kernelPath: string, initrdPath: string, cmdline = "console=hv
 		wasm_driver_serial_read: () => 0,
 		wasm_driver_serial_set_signals: () => {},
 		wasm_driver_serial_status: () => 0,
+		// kwbt: no device, so nothing else is called.
+		wasm_driver_bt_init: () => -ENODEV,
+		wasm_driver_bt_status: () => 0,
+		wasm_driver_bt_info: () => -ENODEV,
+		wasm_driver_bt_open: () => -ENODEV,
+		wasm_driver_bt_close: () => {},
+		wasm_driver_bt_send: () => -ENODEV,
+		wasm_driver_bt_rx_len: () => 0,
+		wasm_driver_bt_recv: () => 0,
 		// kwemu's JIT tier (js/core/jit.ts): not offered here, so kwemu
 		// only interprets and never calls the other two.
 		kw_host_jit_caps: () => 0,

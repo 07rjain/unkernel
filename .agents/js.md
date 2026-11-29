@@ -1653,6 +1653,82 @@ parts that are easy to get wrong.
   MessageChannel; in `pnpm test`), and `pnpm test:serial`, which adds the
   kernel end to end (`test/serial.test.ts` with `test/serial/ttyacm.c`).
 
+## Bluetooth (`js/core/bluetooth*.ts`, `js/web/bluetooth.ts`)
+
+- The host side of kwbt (hci0, an HCI transport; kernel/devices.md),
+  described at the top of each file. `bluetooth: true` or `{ attach }`;
+  without it `wasm_driver_bt_init` answers -ENODEV. The seam is raw HCI:
+  a `BluetoothController` takes the guest's H4 packets (`send`), gives its
+  own to a sink (`attach(sink)`: `packet()`, `lost()`), follows hdev open
+  and close (`open`, `close`) and ends at `detach()`. `BluetoothDevice`
+  (`Kernel.bluetooth`) is the kernel's end: the imports (none suspends),
+  IRQ 14, the attached controller's id (a new one per attach, 1..65535;
+  calls for another get -ENODEV), the packets received, the sends in flight
+  (`BT_TX_WINDOW`, 64; then -EAGAIN and the room event at half) and the
+  event bits. `BluetoothHost` is the controller's end and the API
+  (`vm.bluetooth`, `Bluetooth`: attach() (detaching the one there first),
+  detach(), state, onChange()); it hands the kernel's end at most
+  `BT_RX_WINDOW` (256) packets before it holds the rest. The two talk in
+  ordered `BtDown` / `BtUp` messages; `gen` numbers the host's attaches,
+  and either end drops what belongs to an older one.
+- `VirtualLeController` (bluetooth-le.ts): an emulated LE-only controller
+  over a `GattCentral` (bluetooth-gatt.ts: known devices and their
+  advertisements, connect, discover, read, write, subscribe, notifications,
+  disconnects; attributes named by their place in the discovered tree).
+  Bluetooth 4.2, LE supported and BR/EDR not, no LE features, the central
+  role only, legacy scanning and connecting, an accept list of 16; the
+  supported-commands bitmap lists exactly what it answers, and anything else
+  (advertising included) gets Unknown HCI Command, logged once. While the
+  guest scans, each known device is an ADV_IND report (and SCAN_RSP when
+  active) at a static random address derived from its id
+  (`deviceAddress()`), the first 100 ms after the enable (Linux drops
+  reports before its discovery state leaves "starting"), then every second,
+  or with duplicate filtering again when its data changes and after 3 s. A
+  connection is the central's connect(), then LE Connection Complete; the
+  remote's database is discovered in the background and ATT requests wait
+  for it. It terminates L2CAP itself: ATT as a GATT server over a handle
+  table of a synthesized GAP (the device's name) and GATT (Service Changed)
+  service and the remote's services (their own GAP and GATT left out), with
+  a CCCD wherever a value can notify or indicate (writes are subscribe();
+  indications wait for the confirmation), MTU 517, Read Blob from the
+  cached value, Prepare and Execute Write; LE signalling refuses
+  credit-based channels; SMP answers Pairing Failed, Pairing Not
+  Supported. Remote operations run one at a time per link. `GattError`
+  kinds become ATT errors. Number of Completed Packets counts every ACL
+  packet from the host, one event per microtask.
+- `H4StreamController` (bluetooth.ts): a real controller's H4 over a
+  duplex byte stream (`open()` gives `{ readable, writable }`, as a Web
+  Serial port has), passed through as it is, bus "uart" unless told; no
+  vendor setup. Tested only over an in-memory stream against
+  VirtualLeController. A WebUSB or raw-socket controller is another
+  `BluetoothController` of the same shape; the kernel side needs nothing
+  new (SCO and ISO packets already pass).
+- Worker mode: BluetoothDevice is in the worker, BluetoothHost and the
+  controller on the owner (`WorkerKernel.bluetooth`), where
+  `navigator.bluetooth` and its objects are. The kernel's packets cross as
+  "bt" batches (one per microtask, or at once past 64; data transferred),
+  the controller's as "bt" messages, which the worker takes when the kernel
+  suspends.
+- Snapshots: `DeviceSnapshots.bluetooth` is the last id handed out, so the
+  restoring machine's controller is a new id; the kernel drops its stale
+  hci0 itself (kernel/devices.md). Not one of the checked device kinds:
+  restored without the option, the guest has no adapter.
+- Centrals: `WebBluetoothCentral` (js/web/bluetooth.ts, described at its
+  top: requestDevice() from a click with acceptAllDevices and the standard
+  services minus Chrome's blocklist plus custom ones, getDevices() and
+  watchAdvertisements() where the browser has them, errors as GattError
+  kinds) and `FakeGattCentral` (peripherals with a GATT database, errors,
+  delays, notifications, remote disconnects and a record of every call;
+  `fakeDemoPeripheral()` is the CLI's `--bluetooth` device: battery, a
+  heart rate that ticks while subscribed, a loopback characteristic).
+  Node has no real Bluetooth.
+- Test: `pnpm test:bluetooth-host` (`test/bluetooth-host.test.ts`, no
+  kernel: the imports on a memory of their own, HCI, L2CAP, ATT and SMP
+  bytes against the fake, inline, across a MessageChannel and through
+  H4StreamController; in `pnpm test`), and `pnpm test:bluetooth`, which adds
+  the kernel end to end (`test/bluetooth.test.ts` with
+  `test/bluetooth/kwbt.c`).
+
 ## virtio and virtio-gpu (`js/core/virtio.ts`, `virtio-gpu.ts`)
 
 - `VirtioHost` (`Kernel.virtio`) is kwvirtio's host side

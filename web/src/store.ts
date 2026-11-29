@@ -17,7 +17,7 @@ export type CheckResult = "pass" | "fail" | "warn" | "info";
  * status, env, log and errors. guest, the old dialog's Guest tab, is an alias of storage.
  */
 export type Tab = "status" | "env" | "log" | "errors" | "keys" | "guest"
-	| "boot" | "distro" | "storage" | "network" | "display" | "desktop" | "session" | "about";
+	| "boot" | "distro" | "storage" | "network" | "display" | "serial" | "bluetooth" | "desktop" | "session" | "about";
 
 export interface Check { id: string; label: string; r: CheckResult; value: string; note: string }
 

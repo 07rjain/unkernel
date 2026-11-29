@@ -15,7 +15,7 @@
 // command line, initrd) are a WASI preview 1 subset (wasi.ts); task
 // switching, kwblk, kwnet, kwfb (display.ts), kwinput (input.ts), kwsnd
 // (sound.ts), kwcam (camera.ts), kwvsock (vsock.ts), kwshm (shm.ts), kwvirtio (virtio.ts: virtio-gpu,
-// virtio-gpu.ts), kwserial (serial.ts), the console window size, the host stack
+// virtio-gpu.ts), kwserial (serial.ts), kwbt (bluetooth.ts), the console window size, the host stack
 // trace and kwemu's JIT tier (kw_host_jit_*, jit.ts) are module "unkernel".
 // Every
 // import except the suspending ones (wasm_switch_to, poll_oneoff,
@@ -43,6 +43,7 @@ import { SoundHost, type SoundInOption, type SoundOption } from "./sound.ts";
 import { CameraHost, type CameraFrameStore, type CameraOption } from "./camera.ts";
 import { ShmDevice } from "./shm.ts";
 import { IRQ_SERIAL, SerialDevice, type SerialDown } from "./serial.ts";
+import { BluetoothDevice, IRQ_BT, type BtDown } from "./bluetooth.ts";
 import { HOLD_CLOCK_LAG_MS, SNAPSHOT_COMMIT_TIMEOUT_MS, SnapshotCommitError, awakeTimeout, copySnapshotMemory, restoreSnapshotMemory, snapshotCpuMismatch, snapshotDeviceMismatch, snapshotDiskMismatch, type DeviceSnapshots, type KernelSnapshot, type SnapshotOptions } from "./snapshot.ts";
 import { VirtioHost } from "./virtio.ts";
 import { VirtioGpu, type GpuBackend } from "./virtio-gpu.ts";
@@ -218,6 +219,14 @@ export interface KernelConfig {
 	/** Where kwserial's requests go (SerialHost.receive(), or the worker's message to its owner). */
 	onSerial?: (m: SerialDown) => void;
 	/**
+	 * Offer kwbt (bluetooth.ts): the kernel's Bluetooth transport, hci0
+	 * while a controller is attached. Default false: wasm_driver_bt_init
+	 * answers -ENODEV and the kernel registers nothing.
+	 */
+	bluetooth?: boolean;
+	/** Where kwbt's requests go (BluetoothHost.receive(), or the worker's message to its owner). */
+	onBluetooth?: (m: BtDown) => void;
+	/**
 	 * Offer kwemu's JIT tier (hot guest code compiled to WebAssembly; see
 	 * jit.ts). Default true; false makes kwemu interpret everything. A
 	 * kernel built without the tier ignores it.
@@ -390,6 +399,8 @@ export class Kernel {
 	gpu: VirtioGpu | undefined;
 	/** kwserial's kernel end (serial.ts): RX and TX in flight, levels and events; the ports are SerialHost's. */
 	serial: SerialDevice;
+	/** kwbt's kernel end (bluetooth.ts): packets in flight, the attached id, events; the controller is BluetoothHost's. */
+	bluetooth: BluetoothDevice;
 	memory!: WebAssembly.Memory;
 	memory64 = false;
 	/** The module imports a shared memory (a kernel linked with --shared-memory). */
@@ -499,6 +510,7 @@ export class Kernel {
 		});
 		this.virtio = new VirtioHost({ memory: () => this.memory, raise: () => this.raiseIrq(IRQ_VIRTIO), log: this.log });
 		this.serial = new SerialDevice({ ports: opts.serialPorts, memory: () => this.memory, raise: () => this.raiseIrq(IRQ_SERIAL), send: opts.onSerial });
+		this.bluetooth = new BluetoothDevice({ enabled: opts.bluetooth, memory: () => this.memory, raise: () => this.raiseIrq(IRQ_BT), send: opts.onBluetooth });
 		if (opts.gpu) {
 			const gpu = new VirtioGpu({ memory: () => this.memory, display: this.display, backend: opts.gpuBackend, log: this.log });
 			this.virtio.add(gpu);
@@ -935,6 +947,7 @@ export class Kernel {
 		if (this.opts.net) d.network = this.netMac ? { mac: [...this.netMac] } : null;
 		if (this.gpu) d.gpu = this.virtio.probed ? { transport: this.virtio.saveState() } : null;
 		if (this.serial.enabled) d.serial = this.serial.probed ? this.serial.saveState() : null;
+		if (this.bluetooth.enabled) d.bluetooth = this.bluetooth.probed ? this.bluetooth.saveState() : null;
 		return d;
 	}
 
@@ -954,6 +967,8 @@ export class Kernel {
 		if (d.gpu) this.virtio.restoreState(d.gpu.transport);
 		// No port state: ports the guest had open come back hung up (with or without the option now).
 		if (d.serial) this.serial.restoreState(d.serial);
+		// No controller state: the restored kernel drops its hci0 and takes what this machine attaches, as a new id.
+		if (d.bluetooth) this.bluetooth.restoreState(d.bluetooth);
 		if (d.network && this.opts.net) {
 			this.netMac = Uint8Array.from(d.network.mac);
 			this.opts.net.attach?.(this);
@@ -1162,6 +1177,7 @@ export class Kernel {
 		Object.assign(unkernel, this.shm.imports());
 		Object.assign(unkernel, this.virtio.imports());
 		Object.assign(unkernel, this.serial.imports());
+		Object.assign(unkernel, this.bluetooth.imports());
 		Object.assign(unkernel, this.jit.imports());
 
 		const imports: Record<string, Record<string, unknown>> = {
@@ -1176,7 +1192,9 @@ export class Kernel {
 			const mod = (imports[imp.module] ??= {});
 			if (!(imp.name in mod)) {
 				missing.push(`${imp.module}.${imp.name}`);
-				mod[imp.name] = () => {
+				// A device this host does not know: its probe gets -ENODEV, so the kernel registers
+				// nothing (and calls nothing else of it). Any other call is a kernel bug.
+				mod[imp.name] = imp.module === "unkernel" && /^wasm_driver_\w+_init$/.test(imp.name) ? () => -19 : () => {
 					throw new Error(`unresolved kernel import ${imp.module}.${imp.name} called`);
 				};
 			}

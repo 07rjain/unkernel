@@ -140,6 +140,9 @@ kernel (SMP, below).
   9p sessions of host file systems, whose state the host saved, js.md);
   listeners stay. kwserial hangs up every port that was open (the host
   keeps no port state), so its users see EOF and EIO and open it again.
+  kwbt makes its hci_dev stale and leaves it to its work item to
+  unregister and to register what the new machine attached (a detach and
+  an attach: connected sockets fail).
   The other devices need no kernel help: their host side
   restores what the kernel told it (js.md, Devices in snapshots).
 

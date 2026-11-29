@@ -3,16 +3,16 @@
 The kernel side of each host device. Host sides are in js.md, SMP paths
 in smp.md (Devices), imports and IRQ numbers in kernel.md.
 
-Display, input, sound, camera, vsock, shm, kwvirtio and kwserial are lazy: each
-`_init` import returns < 0 (kwvirtio, kwserial: <= 0) when the host has no such
+Display, input, sound, camera, vsock, shm, kwvirtio, kwserial and kwbt are lazy: each
+`_init` import returns < 0 (kwvirtio, kwserial, kwbt: <= 0) when the host has no such
 device, and then nothing is registered.
 Display, input and sound allocate nothing until a program opens the
 device, and the host is told on open and close; the camera tells the host
 only at STREAMON and STREAMOFF. None of these imports suspends. A new
 device adds only its own imports (diff the module's imports against a
 build without it). The CLI offers vsock by default and display, sound,
-the camera, shm, virtio-gpu and serial ports on request (`--display`,
-`--sound`, `--camera`, `--shm`, `--gpu`, `--serial`); the page offers all but shm and virtio-gpu.
+the camera, shm, virtio-gpu, serial ports and Bluetooth on request (`--display`,
+`--sound`, `--camera`, `--shm`, `--gpu`, `--serial`, `--bluetooth`); the page offers all but shm and virtio-gpu.
 
 Sizes (lowered kernel): display +37 KiB, input +49 KiB, sound +142 KiB
 (30 KiB of it OSS; capture adds 871 bytes, 2026-11-29), vsock +45 KiB (+15.7 KB gzip), kwshm +6 KiB (+1.8 KB
@@ -22,6 +22,8 @@ kwcam with V4L2 and videobuf2 +241 KB (+83 KB gzip, 64 KiB of RAM;
 H.264 and its controls 2,364 bytes of it, +1.1 KB gzip, no import;
 2026-11-29, config.md).
 kwserial with serial_core +40.9 KB (+14.5 KB gzip -9; 2026-11-28).
+kwbt with the Bluetooth core and its crypto +589 KB (+193 KB gzip -9;
+2026-11-29, config.md).
 
 ## Console (hvc_wasm)
 
@@ -558,6 +560,90 @@ device, on serial-base); it lists all four, with or without a device
   the program on CPU 1: termios, signals, break, data, inputs, errors,
   hangup; no ports without the option, ENODEV for an empty slot, the rc's
   modes on Alpine, a restored snapshot's hangup).
+
+## kwbt (Bluetooth)
+
+`drivers/bluetooth/kwbt.c`, host `js/core/bluetooth.ts`: a plain HCI
+transport to the host's Bluetooth controller, `hci0` while one is
+attached. H4 packets (the type byte, then the command, ACL, SCO, ISO or
+event packet) cross through imports, which copy them during the call; the
+driver knows nothing of what is behind them (an emulated LE controller over
+Web Bluetooth, js/core/bluetooth-le.ts, or a real controller's HCI). The
+bus the host reports becomes hdev->bus (HCI_VIRTUAL for the emulated one);
+the parent is the platform device `kwbt`.
+
+- Imports (`wasm_driver_bt_*`): `init` (> 0: the host has the device;
+  <= 0: none, nothing registered or allocated); `status` (the attached
+  controller's id in bits 16-31, 0 for none, and events the read clears:
+  bit 0 packets received, bit 1 room to send after -EAGAIN, bit 2 a
+  controller attached or detached); `info(id)` (the bus), `open(id)` and
+  `close(id)` (hdev open and close: the guest's power on and off, and the
+  kernel's setup at registration); `send(id, pkt, len)` (0, -EAGAIN while
+  the host's queue is full, -ENODEV); `rx_len(id)` and `recv(id, buf, max)`
+  (the next received packet, its length with the type byte; `recv` drops
+  it). Every call names the id, and the host refuses an id that is no longer
+  attached, so packets never reach the wrong controller. None suspends.
+- One IRQ, `WASM_IRQ_BT` (14). Its handler reads the status, drains
+  received packets into `hci_recv_frame()` (64 per interrupt, the rest from
+  a work item; a failed allocation leaves the packet with the host and
+  retries 10 ms later) and sends what waits. `hdev->send` queues the packet
+  and the queue goes to the host in order; after -EAGAIN the rest waits for
+  the room event. HCI's own flow control (command credits, Number of
+  Completed Packets) keeps the queue short.
+- Hot attach and detach, like a USB dongle: a work item (on CPU 0)
+  registers an hci_dev when the host attaches a controller and unregisters
+  it when the controller goes or another replaces it, so switching from
+  the emulated controller to a real one needs nothing in the guest. The
+  name is the first free index: hci0 again unless something (an open
+  socket) still holds the old device, then hci1.
+- Snapshots: the new host has none of the controller's state, so the park
+  restore notifier makes the hci_dev stale at once (nothing more is sent or
+  received for it) and the work item unregisters it and registers whatever
+  the new machine attached: a detach and an attach (parking.md). Connected
+  sockets fail (ECONNABORTED), as on a detach.
+- No kthreads: the hci_dev's two ordered workqueues have no rescuer
+  (no WQ_MEM_RECLAIM) and the driver's work items run on CPU 0
+  (`system_percpu_wq`); BT core starts none with RFCOMM, BNEP and HIDP
+  off.
+- A host without the imports (an SDK older than kwbt) leaves them
+  unresolved; the SDK's stub for any unresolved `wasm_driver_*_init`
+  answers -ENODEV (js/core/kernel.ts), so the guest has no adapter and the
+  boot goes on.
+- kw_defconfig: BT (with BT_BREDR, BT_LE and BT_LE_L2CAP_ECRED, the
+  defaults; BR/EDR costs 14 KB and keeps a real dual-mode controller whole
+  later), BT_KWBT; BT selects the crypto it needs (ECDH, the AES library
+  for SMP). Not RFCOMM, BNEP, HIDP (each brings a kthread), UHID (needs the
+  HID core; BlueZ's HID over GATT uses it, and browsers block the HID
+  service anyway), RFKILL or the AF_ALG user APIs: bluetoothd 5.82 runs
+  without them (it logs that the kernel lacks BNEP and that SAP cannot
+  listen on RFCOMM). config.md has the size.
+- Guest: nothing in the images. Debian's `apt install bluez` works at run
+  time, and its init script starts bluetoothd (with dbus) at boot from then
+  on (kw-init runs sysv-rc); `bluetoothctl` works as the image's user,
+  `btmgmt` and `btmon` as root. Alpine: `apk add bluez` (bluez-btmon for
+  btmon), then, with no service manager running, `mkdir -p /run/dbus;
+  dbus-daemon --system; /usr/lib/bluetooth/bluetoothd &` by hand (checked
+  2026-11-29: scan, connect, the battery level). No device nodes are
+  involved (sockets only; no `/dev/rfkill`).
+- Checked 2026-11-29 with BlueZ 5.82 (Debian trixie) on the CLI's
+  `--bluetooth` fake peripheral, UP and 2 CPUs in worker mode: bluetoothd
+  powers the adapter, `bluetoothctl scan on` lists the device with its name,
+  services and RSSI, `connect` resolves its services (the battery level
+  shows in `info`), `gatt.list-attributes`, `read`, `write`, `notify on`
+  (with the loopback's notification) work; `pair` fails with
+  AuthenticationFailed and the device disconnects (SMP gets Pairing Not
+  Supported); `advertise on` fails (org.bluez.Error.Failed: the controller
+  answers advertising commands with Unknown HCI Command). btmon shows no
+  other refused command. bluetoothd's "Set Default System Configuration:
+  Invalid Parameters" at start is BlueZ's own.
+- Check: `pnpm test:bluetooth` (the host's unit tests and
+  `test/bluetooth.test.ts`: `test/bluetooth/kwbt.c` on raw sockets
+  (management to power on and discover, L2CAP ATT for GATT) against the
+  fake peripheral, on the UP kernel and on 2 CPUs with the program on CPU
+  1: discovery, connect, MTU, GATT discovery, read, write, notifications,
+  a remote disconnect, a detach while connected, a new controller; no
+  adapter without the option, a host without the imports, a restored
+  snapshot's replaced hci0).
 
 ## 9p (host file systems)
 

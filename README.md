@@ -268,7 +268,8 @@ user-mode TCP/IP stack in JS), [display, input and
 sound](#display-input-and-sound) (kwfb, kwinput, kwsnd), a
 [camera](#display-input-and-sound) (kwcam, V4L2),
 [vsock](#talk-over-vsock) (kwvsock), [shared memory](#share-memory)
-(kwshm) and [serial ports](#serial-ports) (kwserial).
+(kwshm), [serial ports](#serial-ports) (kwserial) and
+[Bluetooth](#bluetooth) (kwbt, an HCI transport).
 
 ### 📊 Benchmarks
 
@@ -581,8 +582,32 @@ with its writes; a speed change while it is open reopens it (Web Serial
 cannot change an open port). Unplugging or `vm.serial.detach(slot)` hangs
 up the program using it. Web Serial is in Chromium-based desktop browsers;
 `FakeSerialBackend` is a loopback for tests (the CLI's `--serial`). The page
-has Connect… in Settings > Display and sound, and a Thonny app (Tools) for
+has Connect… in Settings > Serial ports, and a Thonny app (Tools) for
 MicroPython boards (ESP32, Raspberry Pi Pico) on those ports.
+
+### Bluetooth
+
+```js
+import { createKernel, VirtualLeController, WebBluetoothCentral } from "unkernel";
+
+const vm = await createKernel({ bluetooth: true });       // kwbt: hci0 while a controller is attached
+const central = new WebBluetoothCentral();
+await vm.bluetooth.attach(new VirtualLeController({ central })); // an emulated LE controller
+button.onclick = () => central.requestDevice();          // Web Bluetooth's chooser, from a click
+// in the guest: apt install bluez; bluetoothctl, then scan on, connect, menu gatt
+```
+
+The guest gets a real Linux Bluetooth adapter, so unmodified BlueZ
+(`bluetoothctl`, `btmgmt`, D-Bus GATT clients such as bleak) scans for,
+connects to and talks GATT with the BLE devices the page was allowed to use.
+Web Bluetooth has no HCI, so `VirtualLeController` emulates an LE controller
+and proxies each device's GATT database; pairing is left to the host's OS,
+and there is no BR/EDR, advertising or L2CAP channel beyond ATT. The kernel
+side is a plain HCI transport: `H4StreamController` passes a real
+controller's H4 through instead, and attaching another controller replaces
+hci0, as replugging a dongle does. Web Bluetooth is in Chromium-based
+browsers; `FakeGattCentral` is a scriptable central for tests (the CLI's
+`--bluetooth`). The page has Bluetooth in Settings, and a Bluetooth app (Tools) that walks a device with bluetoothctl.
 
 ### Display, input and sound
 

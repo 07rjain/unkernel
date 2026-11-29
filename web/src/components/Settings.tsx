@@ -12,9 +12,12 @@
 // - Network: Wisp, Tailscale (TailscaleSettings.tsx: set up, or the node's
 //   status, its exit node, the login server and keys; tailscale.ts), and the
 //   preview of the guest's web servers;
-// - Display and sound: display, guest GL, sound, serial ports (Web Serial
-//   devices for /dev/ttyACM0..3, at once: serial.ts), the terminal font size
-//   (at once);
+// - Display and sound: display, guest GL, sound, the terminal font size (at
+//   once);
+// - Serial ports: Web Serial devices for /dev/ttyACM0..3 (at once:
+//   serial.ts);
+// - Bluetooth: the guest's adapter and the browser's BLE devices (at once:
+//   bluetooth.ts);
 // - Desktop: the wallpaper and its dim and blur (at once, DesktopSettings.tsx);
 // - Session: suspend in the background, ask before closing;
 // - Keyboard: the shortcuts (keys.ts COMMANDS), under the keyboard the
@@ -29,7 +32,11 @@
 import { useRef, useState } from "react";
 import { KW } from "../kw.ts";
 import { connectSerial, disconnectSerial, useSerial } from "../serial.ts";
-import type { SerialPortState } from "../sdk.ts";
+import { addBluetoothDevice, forgetBluetoothDevice, parseUuids, setBluetoothAdapter, setBluetoothUuids, useBluetooth, type AdapterId, type BluetoothView } from "../bluetooth.ts";
+import { deviceAddress, formatAddress, type SerialPortState } from "../sdk.ts";
+import { launch } from "../launcher.ts";
+import { bluetoothShell } from "../apps/tools/bluetooth.ts";
+import { serialTerminal } from "../apps/tools/serialmon.ts";
 import { lastPreviewPort, openPreview, previewSupported } from "../preview.ts";
 import { APPLE, CHORD, COMMANDS, DIALOG_KEYS, PREFIX, directKeys, keyFor } from "../keys.ts";
 import { ui$, useStore, type Tab } from "../store.ts";
@@ -38,7 +45,7 @@ import { AboutInfo } from "./About.tsx";
 import { AppShell, H3, K, type SectionDef } from "./AppShell.tsx";
 import { Keyboard } from "./KeysHud.tsx";
 import { DesktopSettings } from "./DesktopSettings.tsx";
-import { DiskIcon, DisplayIcon, KeysIcon, LayersIcon, MemIcon, PauseIcon, PreviewIcon, Triangle, WallpaperIcon } from "./icons.tsx";
+import { BluetoothIcon, DiskIcon, DisplayIcon, KeysIcon, LayersIcon, MemIcon, PauseIcon, PlugIcon, PreviewIcon, Triangle, WallpaperIcon } from "./icons.tsx";
 import { DisplayOptions, DistroOptions, FontSize, MachineOptions, NetworkOptions, SessionOptions, StorageOptions, TermGlass, TermTheme } from "./Options.tsx";
 import { TailscaleSettings } from "./TailscaleSettings.tsx";
 
@@ -47,7 +54,9 @@ const SECTIONS: SectionDef[] = [
 	{ id: "distro", name: "Distro", icon: <LayersIcon />, desc: "The root file system the guest boots. Applied when you reboot." },
 	{ id: "storage", name: "Storage", icon: <DiskIcon size={14} />, desc: "The data disk: /data and your changes to the root, kept in this browser." },
 	{ id: "network", name: "Network", icon: <PreviewIcon size={14} />, desc: "The guest's internet, and its web servers in a browser window." },
-	{ id: "display", name: "Display and sound", icon: <DisplayIcon size={14} />, desc: "The guest's devices (applied when you reboot), and its serial ports and the terminal's font and colours (at once)." },
+	{ id: "display", name: "Display and sound", icon: <DisplayIcon size={14} />, desc: "The guest's devices (applied when you reboot), and the terminal's font and colours (at once)." },
+	{ id: "serial", name: "Serial ports", icon: <PlugIcon />, desc: "This browser's serial devices as the guest's /dev/ttyACM ports. Applied at once." },
+	{ id: "bluetooth", name: "Bluetooth", icon: <BluetoothIcon />, desc: "The guest's Bluetooth adapter, and the devices it can find. Applied at once." },
 	{ id: "desktop", name: "Desktop", icon: <WallpaperIcon size={14} />, desc: "The theme, the wallpaper and the console after boot. Applied at once." },
 	{ id: "session", name: "Session", icon: <PauseIcon size={14} />, desc: "Saving the running system when the tab is hidden or closed." },
 	{ id: "keys", name: "Keyboard", icon: <KeysIcon />, desc: <>Shortcuts work anywhere: {PREFIX}, then a key.</> },
@@ -86,7 +95,9 @@ export function Settings() {
 				: id === "distro" ? <DistroOptions />
 				: id === "storage" ? <Storage />
 				: id === "network" ? <Network />
-				: id === "display" ? <><DisplayOptions /><H3>Serial ports</H3><SerialPorts /><H3>Terminal</H3><FontSize /><TermTheme /><TermGlass /></>
+				: id === "display" ? <><DisplayOptions /><H3>Terminal</H3><FontSize /><TermTheme /><TermGlass /></>
+				: id === "serial" ? <SerialPorts />
+				: id === "bluetooth" ? <BluetoothSettings />
 				: id === "desktop" ? <DesktopSettings />
 				: id === "session" ? <SessionOptions />
 				: id === "keys" ? <KeysHelp />
@@ -181,6 +192,8 @@ function SerialPorts() {
 							<code className="text-fg">{p.device}</code>
 							<span className="text-muted">{p.info?.label ?? "serial port"}</span>
 							<span className="mr-auto text-[11.5px] text-faint">{serialUse(p)}</span>
+							<button type="button" className="btn btn-sm" title={`picocom on ${p.device} in a terminal (the Serial Monitor app; it installs picocom the first time)`}
+								onClick={() => void launch(serialTerminal(p.device))}>Terminal</button>
 							<button type="button" className="btn btn-sm" title="Detach it from the guest (a program using it sees a hangup) and forget it"
 								onClick={() => void disconnectSerial(p.slot)}>Disconnect</button>
 						</li>
@@ -192,6 +205,90 @@ function SerialPorts() {
 					title={!v.running ? "Once the system runs" : full ? "Every port has a device; disconnect one first" : "Pick a serial device for the guest"}
 					onClick={() => connectSerial()}>Connect…</button>
 			</div>
+		</>
+	);
+}
+
+/** The guest's adapter in a few words. */
+function btStatus(v: BluetoothView): string {
+	const name = v.adapters.find((a) => a.id === v.adapter);
+	if (v.adapter === "off") return "Off: the guest has no Bluetooth adapter.";
+	if (name?.why) return `${name.label}: not available here (${name.why}).`;
+	if (!v.running || !v.state) return "Attached once the system runs.";
+	const s = v.state;
+	if (!s.attached) return s.error ? `Not attached: ${s.error}.` : "Attaching…";
+	const parts = [s.open ? "powered on" : "powered off"];
+	if (v.scanning) parts.push("scanning");
+	if (v.connected.length) parts.push(`${v.connected.length} connected`);
+	return `hci0: ${s.label ?? "Bluetooth"}${v.address ? ` (${v.address})` : ""}, ${parts.join(", ")}.`;
+}
+
+/** The guest's Bluetooth (bluetooth.ts): its adapter and Browser Bluetooth's devices; applied at once, outside the Options form. */
+function BluetoothSettings() {
+	const v = useBluetooth();
+	const [uuids, setUuids] = useState(v.uuids);
+	if (v.why) return <p id="bt-status" className="text-muted">Bluetooth is not available: {v.why}.</p>;
+	const browser = v.adapter === "browser" && !v.adapters.find((a) => a.id === "browser")?.why;
+	const typed = parseUuids(uuids);
+	return (
+		<>
+			<p className="text-muted">
+				A BLE device (a sensor, a heart rate strap, a micro:bit, a board's BLE UART) for the guest, through this browser's Bluetooth: Add device…, pick it,
+				then scan and connect in the guest (<code className="text-fg">bluetoothctl</code>, Python's bleak). Only devices added here can be found.
+			</p>
+			<p id="bt-status" className={`mt-2 text-[11.5px] ${v.state?.error && !v.state.attached ? "text-warn" : "text-faint"}`}>{btStatus(v)}</p>
+			{browser && v.unavailable && <p className="mt-1 text-[11.5px] text-warn">The browser sees no Bluetooth adapter on this computer, or it is turned off.</p>}
+			<div className="mt-3 flex flex-col gap-1.5">
+				<div className="flex items-baseline justify-between gap-3 text-[11.5px] text-faint">
+					<label htmlFor="bt-adapter">Adapter</label>
+					<span>applies at once</span>
+				</div>
+				<select id="bt-adapter" value={v.adapter} onChange={(e) => setBluetoothAdapter(e.currentTarget.value as AdapterId)} className="field h-8 w-full min-w-0 px-2 text-[12.5px]">
+					{v.adapters.map((a) => <option key={a.id} value={a.id} disabled={!!a.why}>{a.label}{a.why ? ` — ${a.why}` : ""}</option>)}
+				</select>
+			</div>
+			{browser && (
+				<>
+					{v.devices.length > 0 && (
+						<ul id="bt-devices" className="mt-3 flex flex-col gap-1.5">
+							{v.devices.map((d, i) => (
+								<li key={d.id} id={`bt-device-${i}`} className="flex flex-wrap items-center gap-x-3 gap-y-1">
+									<span className="text-fg">{d.name || "Unnamed device"}</span>
+									<span className="mr-auto text-[11.5px] text-faint">
+										{v.connected.includes(d.id) ? "connected" : d.seen ? `in range${d.rssi !== undefined ? `, ${d.rssi} dBm` : ""}` : "not connected"}
+									</span>
+									<button type="button" className="btn btn-sm" disabled={!v.running}
+										title={!v.running ? "Once the system runs" : "bluetoothctl in a terminal, connected to this device (the Bluetooth app; it installs BlueZ the first time)"}
+										onClick={() => void launch(bluetoothShell(formatAddress(deviceAddress(d.id))))}>Terminal</button>
+									<button type="button" className="btn btn-sm" title="Take it from the guest (a connection drops) and from this site's Bluetooth permissions"
+										onClick={() => void forgetBluetoothDevice(d.id)}>Forget</button>
+								</li>
+							))}
+						</ul>
+					)}
+					<div className="mt-3 flex flex-wrap items-center gap-2">
+						<button id="bt-add" type="button" className="btn btn-sm" disabled={!v.running}
+							title={!v.running ? "Once the system runs" : "Pick a Bluetooth device for the guest"}
+							onClick={() => addBluetoothDevice()}>Add device…</button>
+						<button id="bt-terminal" type="button" className="btn btn-sm" disabled={!v.running}
+							title={!v.running ? "Once the system runs" : "bluetoothctl in a terminal (the Bluetooth app; it installs BlueZ the first time)"}
+							onClick={() => void launch(bluetoothShell())}>Terminal</button>
+					</div>
+					<div className="mt-3 flex flex-col gap-1.5">
+						<label htmlFor="bt-uuids" className="text-[11.5px] text-faint">Custom service UUIDs</label>
+						<input id="bt-uuids" type="text" autoCapitalize="off" autoComplete="off" spellCheck={false} placeholder="6e400001-b5a3-f393-e0a9-e50e24dcca9e, ffe0"
+							value={uuids} onChange={(e) => { const t = e.currentTarget.value; setUuids(t); setBluetoothUuids(t); }}
+							aria-describedby="bt-uuids-note" className="field h-8 w-full min-w-0 px-2.5 text-[12.5px]" />
+						<small id="bt-uuids-note" aria-live="polite" className={`text-[11.5px] ${typed.bad.length || typed.blocked.length ? "text-warn" : "text-faint"}`}>
+							{typed.bad.length ? `Not a UUID: ${typed.bad.join(", ")}. `
+								: typed.blocked.length ? `Blocked by the browser (a page cannot use it): ${typed.blocked.join(", ")}. `
+								: ""}
+							A device's services the guest may use besides the standard ones (and Nordic UART, ffe0, fff0): 16-bit (ffe0) or full UUIDs, comma or space separated.
+							Asked for at the next Add device; add a device again for its new services.
+						</small>
+					</div>
+				</>
+			)}
 		</>
 	);
 }

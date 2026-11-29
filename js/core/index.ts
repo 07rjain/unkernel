@@ -76,6 +76,12 @@ export { SHM_PAGE_SIZE, ShmClient, ShmDevice, ShmError, ShmInPlace, ShmShareServ
 export type { InlineShmFile, Shm, ShmBackend, ShmCall, ShmCallResult, ShmCloseReason, ShmDeviceOptions, ShmDeviceStats, ShmFile, ShmInfo, ShmLocal, ShmPlace, ShmStats } from "./shm.ts";
 export { FakeSerialBackend, IRQ_SERIAL, SERIAL_MAX_PORTS, SerialDevice, SerialHost, decodeSerialConfig, encodeSerialConfig } from "./serial.ts";
 export type { FakeSerialCall, FakeSerialOptions, Serial, SerialBackend, SerialBackendInfo, SerialConfig, SerialDeviceOptions, SerialDeviceStats, SerialInputSignals, SerialOption, SerialOutputSignals, SerialPhase, SerialPortState, SerialSnapshot, SerialStats } from "./serial.ts";
+export { BT_RX_WINDOW, BT_TX_WINDOW, BluetoothDevice, BluetoothHost, H4Framer, H4StreamController, IRQ_BT, h4Length } from "./bluetooth.ts";
+export type { Bluetooth, BluetoothBus, BluetoothController, BluetoothDeviceOptions, BluetoothDeviceStats, BluetoothOption, BluetoothSink, BluetoothSnapshot, BluetoothState, BluetoothStats, ByteStream, H4StreamControllerOptions } from "./bluetooth.ts";
+export { ATT_MTU, SCAN_REPEAT_MS, VirtualLeController, advertisingData, randomControllerAddress } from "./bluetooth-le.ts";
+export type { VirtualLeActivity, VirtualLeOptions, VirtualLeStats } from "./bluetooth-le.ts";
+export { FAKE_LOOPBACK_CHAR, FAKE_LOOPBACK_SERVICE, FakeGattCentral, GATT_PROP_BROADCAST, GATT_PROP_EXTENDED, GATT_PROP_INDICATE, GATT_PROP_NOTIFY, GATT_PROP_READ, GATT_PROP_SIGNED_WRITE, GATT_PROP_WRITE, GATT_PROP_WRITE_NO_RESPONSE, GattError, canonicalUuid, deviceAddress, fakeDemoPeripheral, formatAddress, parseAddress, shortUuid } from "./bluetooth-gatt.ts";
+export type { FakeCharacteristic, FakeDescriptor, FakeGattCall, FakePeripheral, FakeService, GattCentral, GattCharacteristicInfo, GattConnection, GattDescriptorInfo, GattDeviceInfo, GattErrorKind, GattPath, GattServiceInfo } from "./bluetooth-gatt.ts";
 export { WorkerKernel } from "./worker-host.ts";
 export type { WorkerKernelOptions } from "./worker-host.ts";
 export { sharedMemoryAvailable } from "./worker-shared.ts";

@@ -351,6 +351,10 @@ if one is called there (js.md). So:
     `WASM_IRQ_SERIAL` on CPU 0, whose handler sends the output signals and
     the bytes waiting in the transmit FIFO; its retry work item runs on CPU
     0.
+  - kwbt: hdev open and close. A send on another CPU (the hci
+    workqueue's kworkers run anywhere) queues the packet and raises
+    `WASM_IRQ_BT` on CPU 0, whose handler sends the queue; the attach and
+    receive work items run on CPU 0.
   - kwsnd: open, prepare and close send their event through it. Each
     stream's timer (playback, capture) is pinned to CPU 0 (`HRTIMER_MODE_REL_PINNED`). A trigger (atomic) on
     another CPU leaves its start or stop in the stream and queues a work

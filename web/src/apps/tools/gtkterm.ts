@@ -2,8 +2,7 @@
 // Copyright (C) 2026 Pooya Parsa <pooya@pi0.io>
 // GTKTerm: a serial terminal (GTK 3, a window on the page's Wayland
 // desktop; Debian) on the guest's serial ports, which are this browser's
-// Web Serial devices (serial.ts: Settings > Display and sound > Serial
-// ports, Connect...). gtkterm.sh starts it on the first /dev/ttyACM port
+// Web Serial devices (serial.ts: Settings > Serial ports, Connect...). gtkterm.sh starts it on the first /dev/ttyACM port
 // that has a device (GTKTerm's own default is /dev/ttyS0), at 115200 8N1
 // unless told otherwise. An open of a port without a device fails with
 // ENODEV, which the page answers with a toast that offers to connect one;
@@ -15,7 +14,7 @@ import type { TerminalApp } from "../types.ts";
 const README = `GTKTerm, a serial terminal on this browser's serial ports.
 
 Connect the board first: plug it in by USB, then in the page open Settings >
-Display and sound > Serial ports, click Connect... and pick it (or use the
+Serial ports, click Connect... and pick it (or use the
 Connect button of the notice this app brings up). It is then /dev/ttyACM0
 (or the next free one, up to ttyACM3) in the guest.
 
@@ -48,8 +47,8 @@ find_port() {
 }
 if [ -z "$port" ] && ! find_port; then
 	printf "$B%s$N\n" "No serial device is connected to the guest yet."
-	echo "Plug the board in by USB, then in the page: Settings > Display and sound >"
-	echo "Serial ports, Connect..., and pick it (or the notice's Connect button)."
+	echo "Plug the board in by USB, then in the page: Settings > Serial ports,"
+	echo "Connect..., and pick it (or the notice's Connect button)."
 	printf "$D%s$N\n" "Waiting for it. Enter starts GTKTerm on /dev/ttyACM0 anyway, Ctrl-C stops."
 	until find_port; do
 		if read -r -t 2 _; then port=/dev/ttyACM0; break; fi

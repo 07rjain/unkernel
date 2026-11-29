@@ -44,7 +44,8 @@ their top):
   `open.ts` (the guest's `open` and `xdg-open`, host commands: a URL on the
   guest's own address in the preview, any other http(s) URL in a new tab,
   each only after the user confirms), `serial.ts` (Web Serial devices on the
-  guest's `/dev/ttyACM0..3`), `wayland.ts` and `wayland/` (the guest's Wayland apps: wland
+  guest's `/dev/ttyACM0..3`), `bluetooth.ts` (the adapter behind the guest's
+  hci0: Web Bluetooth's devices through an emulated LE controller), `wayland.ts` and `wayland/` (the guest's Wayland apps: wland
   on vsock and kwshm), `sw.ts` (the service worker's registration and the
   update check), `profile.ts` (`/profile.html`).
 - The desktop: `wm.ts` (the window manager), `wmsnap.ts` (the tiles'
@@ -417,7 +418,7 @@ deploying the page needs no kernel toolchain.
 - Serial ports (`serial.ts`, described at its top; js.md, Serial ports):
   every boot offers the guest `/dev/ttyACM0..3` (`serial: true`, nothing
   until a program opens one; not one of the session's devices, since a
-  restore does not check it). Settings > Display and sound > Serial ports
+  restore does not check it). Settings > Serial ports, a section of its own
   (`#serial-status`, `#serial-connect`, `#serial-ports` with
   `#serial-port-N`): Connect… calls `navigator.serial.requestPort()` from
   the click and attaches the port to the first free ttyACM (a toast names
@@ -438,6 +439,12 @@ deploying the page needs no kernel toolchain.
   `?worker=1`, `?cpus=2`): the section, a SerialBackend object of the
   page's attached through `KW.vm.serial`, bytes through the guest's
   `/dev/ttyACM0`, detach. `requestPort()` with a real device: by hand only.
+  A port's Terminal button runs the Serial Monitor app on it
+  (`apps/tools/serialmon.ts`, Tools folder; `serialTerminal()`): picocom in
+  a terminal (Debian and Alpine, where picocom is in community), escape key
+  Ctrl-B; its serial.sh takes a port and a speed, else the first ttyACM
+  with a device. Checked 2026-11-29 under Node on a loopback port (Debian);
+  the button not in a browser.
   The GTKTerm app (`apps/tools/gtkterm.ts`, Tools folder) is a serial
   terminal started on the first ttyACM with a device; not run yet
   (2026-11-29).
@@ -456,6 +463,45 @@ deploying the page needs no kernel toolchain.
   and Thonny's window mapped 8 s after the port was attached, its ESP32
   interpreter on `/dev/ttyACM0` (open at 115200, DTR and RTS up). The tile
   is dimmed, with why, on an insecure page. With a board: by hand only.
+- Bluetooth (`bluetooth.ts`, described at its top; js.md): every boot
+  offers kwbt (`bluetooth: true`; no hci0 until a controller is attached,
+  not one of the session's devices), and once the machine runs (each new
+  one, a resumed session's too) the chosen adapter is attached to
+  `vm.bluetooth`. The choice is a page preference (`kw.bt-adapter`, not a
+  setting: it applies at once, a detach and an attach) from `ADAPTERS`,
+  a table of controller kinds (each a label, a blocker and a factory), or
+  Off; the one kind is Browser Bluetooth (BLE devices), a
+  `VirtualLeController` over `WebBluetoothCentral` (js/web/bluetooth.ts)
+  at a BD_ADDR made once per browser profile (`kw.bt-address`). Settings >
+  Bluetooth, a section of its own (`#bt-status`, `#bt-adapter`, `#bt-add`,
+  `#bt-devices` with `#bt-device-N`, `#bt-uuids`): the state (attached,
+  powered, scanning, links), Add device… (`requestDevice()` from the click,
+  `acceptAllDevices` with the built-in services plus the custom service
+  UUIDs, `kw.bt-uuids`, which apply to the next Add device), the devices
+  (connected or in range, Forget: `device.forget()`). The devices allowed
+  before come back where the browser has `getDevices()`, and their
+  advertisements are watched while the guest scans where it has
+  `watchAdvertisements()` (both behind flags in Chrome in places). A guest
+  scan with no device added gets a toast with an Add Bluetooth device
+  button for the same chooser (once in 20 s). Without Web Bluetooth (not
+  Chromium-based, an insecure context, a permissions policy without
+  `bluetooth`; `webBluetoothBlocker()`) nothing is attached and the
+  section says why; `getAvailability()` false is a warning under the
+  state. Not run against a real device yet (2026-11-29).
+  The Bluetooth app (`apps/tools/bluetooth.ts`, Tools folder, described at
+  its top; Debian and Alpine; `needs.bluetooth`) installs BlueZ and runs
+  bt.sh, a walk with bluetoothctl: it starts dbus and bluetoothd where
+  nothing has, waits for hci0, scans (which brings up the toast when no
+  device is added), connects to the device picked, prints its services and
+  characteristics with their flags, the readable values, and one
+  characteristic's notifications; `./bt.sh shell` is bluetoothctl and
+  `./bt.sh mon` btmon. Checked 2026-11-29 under Node on a fake peripheral
+  (Debian and Alpine, without a terminal); not run in a browser.
+  The section's Terminal buttons (`#bt-terminal`, and one per device) run
+  the app as `./bt.sh shell [ADDR]` (`bluetoothShell()`): bluetoothctl,
+  after a scan and a connect to the device's guest address
+  (`deviceAddress(id)`) when it is a device's button. An app runs once at a
+  time, so with the app's terminal open a button shows that terminal.
 - Sound is the SDK's `createAudioOut()` (js.md): an AudioWorklet fed by
   postMessage, because the kernel calls the import from a busy main thread
   (inline); scheduled buffers are the fallback where there is no secure
@@ -851,8 +897,8 @@ deploying the page needs no kernel toolchain.
   open and the hidden `#apps-parked` while not, so their ids (`#opt-*`,
   `#data-status`, `#copy-area`, `#reboot`...) are always in the document.
   Settings: Machine, Distro, Storage (the data disk and its actions),
-  Network (Wisp, the preview), Display and sound (the microphone, the camera, the serial ports and
-  the font size),
+  Network (Wisp, the preview), Display and sound (the microphone, the camera, the serial ports,
+  Bluetooth and the font size),
   Desktop (DesktopSettings.tsx), Session, Keyboard, About; its footer
   says what changed and has Suspend (`#suspend`, Resume once suspended)
   and Reboot (`#reboot`). System: Overview (a resource monitor: the

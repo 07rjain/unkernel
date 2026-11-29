@@ -85,7 +85,7 @@ import { keyFor, PREFIX } from "./keys.ts";
 import { KW } from "./kw.ts";
 import { isHeld, isRunning, ui$ } from "./store.ts";
 import { selectTerminal } from "./terminals.ts";
-import { webSerialBlocker, type KernelHandle } from "./sdk.ts";
+import { webBluetoothBlocker, webSerialBlocker, type KernelHandle } from "./sdk.ts";
 import { SUDO_SH } from "./sudo.ts";
 import { termWindow } from "./termtabs.ts";
 import { wm } from "./wm.ts";
@@ -146,6 +146,8 @@ export function unavailable(d: AppDef): string | null {
 	if (d.needs?.wayland && KW.vm && !ui$().get().wayland.available) return "needs the Wayland desktop: this boot has no kwshm (?shm=0, or a session resumed from before the desktop)";
 	const noSerial = d.needs?.serial ? webSerialBlocker() : undefined;
 	if (noSerial) return `needs serial ports: ${noSerial}`;
+	const noBluetooth = d.needs?.bluetooth ? webBluetoothBlocker() : undefined;
+	if (noBluetooth) return `needs Bluetooth: ${noBluetooth}`;
 	const on = appDistros(d);
 	const g = KW.config.guest;
 	if (on && !(isDistro(g) && on.includes(g)))

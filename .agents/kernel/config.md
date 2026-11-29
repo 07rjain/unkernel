@@ -87,6 +87,14 @@
   no option (the V4L2 control core is VIDEO_DEV's): +2,364 bytes lowered
   (9,015,334 to 9,017,698), +1,059 gzip -n -9, no new import
   (2026-11-29).
+- kwbt (devices.md): BT with its defaults BT_BREDR, BT_LE and
+  BT_LE_L2CAP_ECRED, and BT_KWBT; BT selects CRYPTO with ECDH (KPP, ECC)
+  and the AES library for SMP, which turn the crypto API on (it was off).
+  +588,695 bytes lowered (9,058,407 to 9,647,102), +193,396 gzip -n -9
+  (3,003,492 to 3,196,888), 40 KiB less RAM available at boot at 512 MiB,
+  eight new imports (`wasm_driver_bt_*`) (2026-11-29, clang 22.1.8).
+  BT_BREDR off would save 14,008 bytes lowered (3,678 gzip). RFCOMM, BNEP,
+  HIDP, UHID, RFKILL and the AF_ALG user APIs are off (devices.md, kwbt).
 - COREDUMP (ELF_CORE follows): the notes come from the ptrace regsets
   (`CORE_DUMP_USE_REGSET`, as arm64), so `gdb prog core` works; +23.5 KB
   lowered (8,553,809 to 8,577,327 bytes), +9.1 KB gzip, +25 KB wasm64,

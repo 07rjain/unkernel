@@ -5,7 +5,7 @@
 // wrapper is js/web/serial.ts). The machine always has the four ports
 // (boot.ts passes `serial: true`, which costs nothing until a guest program
 // opens one); nothing here touches Web Serial before the machine runs.
-//  - Connect (Settings > Display and sound > Serial ports, Settings.tsx):
+//  - Connect (Settings > Serial ports, Settings.tsx):
 //    requestPort() from the click, then the port goes to the first free
 //    slot.
 //  - A guest program that opens a port with no device (vm.serial's

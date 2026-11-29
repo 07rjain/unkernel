@@ -44,6 +44,7 @@ import { sharedNow } from "./worker-devices.ts";
 import { SharedServer, applyEvdev } from "./worker-shared.ts";
 import { ShmShareServer, type ShmInfo } from "./shm.ts";
 import { serialTransfer, type SerialDown } from "./serial.ts";
+import { btTransfer, type BtDown } from "./bluetooth.ts";
 import { VirglGpuBackend, type GpuInit, type GpuLink, type GpuReply, type GpuRequest } from "./gl-gpu.ts";
 import { SnapshotCommitError, awakeTimeout, receivedSnapshot, sentSnapshot, snapshotTransfer, type KernelSnapshot, type SnapshotHoldDecision, type SnapshotOptions } from "./snapshot.ts";
 import { type FromWorker, type ToWorker, type WorkerBootSpec, type WorkerExit, type WorkerPort } from "./worker-protocol.ts";
@@ -315,6 +316,18 @@ export function serveKernel(port: WorkerPort, options: ServeKernelOptions = {}):
 		if (serialBytes >= 65536 || serialOut.length >= 64) flushSerial();
 	};
 
+	// kwbt's packets for the owner's controller: one batch per microtask, or at once past 64.
+	let btOut: BtDown[] = [];
+	const flushBt = () => {
+		const ops = btOut;
+		btOut = [];
+		if (ops.length) post({ t: "bt", ops }, btTransfer(ops));
+	};
+	const onBt = (m: BtDown) => {
+		if (btOut.push(m) === 1) queueMicrotask(flushBt);
+		if (btOut.length >= 64) flushBt();
+	};
+
 	const onOutput = (bytes: Uint8Array) => {
 		pending.push(bytes);
 		if (!scheduled) {
@@ -456,6 +469,7 @@ export function serveKernel(port: WorkerPort, options: ServeKernelOptions = {}):
 				vsock: spec.vsock ? { raw: { onPacket: onVsockPacket, onInit: (guestCid, rxMax) => post({ t: "vsock-ready", guestCid, rxMax }), keep: spec.vsockKeep } } : false,
 				shm: !!spec.shm,
 				serial: spec.serial ? { ports: spec.serial, raw: { send: onSerial } } : false,
+				bluetooth: spec.bluetooth ? { raw: { send: onBt } } : false,
 				gpu: !!spec.gpu,
 				gpuBackend: spec.gpu === "virgl" ? new VirglGpuBackend(gpuLink, (msg) => post({ t: "log", msg })) : undefined,
 				onOutput,
@@ -513,6 +527,7 @@ export function serveKernel(port: WorkerPort, options: ServeKernelOptions = {}):
 			flush();
 			flushVsock();
 			flushSerial();
+			flushBt();
 			// The owner ends the worker when it gets "exit": let every snapshot's result go out
 			// first (one with stop or a commit ends the kernel), then saves in flight commit.
 			// Both waits count awake time, so the timers of a worker frozen in a background
@@ -705,6 +720,9 @@ export function serveKernel(port: WorkerPort, options: ServeKernelOptions = {}):
 			break;
 		case "serial":
 			if (instance) for (const m of msg.ops) instance.kernel.serial.receive(m);
+			break;
+		case "bt":
+			if (instance) for (const m of msg.ops) instance.kernel.bluetooth.receive(m);
 			break;
 		case "shm": {
 			// Runs here, where the kernel's memory is: a read copies once and transfers the bytes.

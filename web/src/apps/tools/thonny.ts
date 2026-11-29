@@ -2,7 +2,7 @@
 // Copyright (C) 2026 Pooya Parsa <pooya@pi0.io>
 // Thonny: the Python IDE, for MicroPython boards (ESP32, Raspberry Pi Pico)
 // on the guest's serial ports, which are this browser's Web Serial devices
-// (serial.ts: Settings > Display and sound > Serial ports, Connect...). Its
+// (serial.ts: Settings > Serial ports, Connect...). Its
 // windows are on the page's Wayland desktop through Xwayland and
 // xwayland-satellite (Tk is X only; xwl.ts; Debian). With it: the board's
 // REPL, its files, running a script on it, and for the ESP32 family
@@ -45,7 +45,7 @@ import { XWL_DOWNLOAD, XWL_PACKAGES, XWL_PREP, XWL_SH } from "../xwl.ts";
 const README = `Thonny with MicroPython boards on this browser's serial ports.
 
 Connect the board first: plug it in by USB, then in the page open Settings >
-Display and sound > Serial ports, click Connect... and pick it. It is then
+Serial ports, click Connect... and pick it. It is then
 /dev/ttyACM0 (or the next free one, up to ttyACM3) in the guest, and Thonny's
 interpreter (the bottom right corner of its window) uses it.
 
@@ -85,8 +85,8 @@ B='\033[1m' D='\033[90m' N='\033[0m'
 ports=$(python3 kwthonny.py ports)
 if [ -z "$ports" ]; then
 	printf "$B%s$N\n" "No serial device is connected to the guest yet."
-	echo "Plug the board in by USB, then in the page: Settings > Display and sound >"
-	echo "Serial ports, Connect..., and pick it (a CP210x or CH340 bridge, an ESP32's"
+	echo "Plug the board in by USB, then in the page: Settings > Serial ports,"
+	echo "Connect..., and pick it (a CP210x or CH340 bridge, an ESP32's"
 	echo "USB JTAG/serial debug unit, a Pico's Board CDC). A Pico in BOOTSEL mode is a"
 	echo "USB drive, not a serial port: it must run MicroPython first (README)."
 	printf "$D%s$N\n" "Waiting for it. Enter starts Thonny without a board, Ctrl-C stops."

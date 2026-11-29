@@ -22,6 +22,7 @@ import type { DisplaySnapshot } from "./display.ts";
 import type { InputSnapshot } from "./input.ts";
 import type { ShmSnapshot } from "./shm.ts";
 import type { SerialSnapshot } from "./serial.ts";
+import type { BluetoothSnapshot } from "./bluetooth.ts";
 import type { SoundSnapshot } from "./sound.ts";
 import type { TtySessionSnapshot } from "./tty.ts";
 import type { VirtioTransportSnapshot } from "./virtio.ts";
@@ -57,6 +58,13 @@ export interface DeviceSnapshots {
 	 * get ENODEV, and a machine saved without it never registered a port.
 	 */
 	serial?: SerialSnapshot | null;
+	/**
+	 * kwbt: the last controller id handed out. No controller state: the
+	 * restored kernel drops its hci0, and whatever the restoring machine
+	 * attaches comes as a new id. Not checked (not one of DeviceKind):
+	 * restored without the option, the guest has no adapter.
+	 */
+	bluetooth?: BluetoothSnapshot | null;
 }
 
 /** The devices of DeviceSnapshots that a restore must find configured, or not, as saved. */

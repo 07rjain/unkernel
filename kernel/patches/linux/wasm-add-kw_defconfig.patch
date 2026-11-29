@@ -30,9 +30,9 @@ calls.
 
 Signed-off-by: Pooya Parsa <pooya@pi0.io>
 ---
- arch/wasm/configs/kw_defconfig  | 224 ++++++++++++++++++++++++++++++++
+ arch/wasm/configs/kw_defconfig  | 228 ++++++++++++++++++++++++++++++++
  arch/wasm/configs/kw_smp.config |   4 +
- 2 files changed, 228 insertions(+)
+ 2 files changed, 232 insertions(+)
  create mode 100644 arch/wasm/configs/kw_defconfig
  create mode 100644 arch/wasm/configs/kw_smp.config
 
@@ -40,7 +40,7 @@ diff --git a/arch/wasm/configs/kw_defconfig b/arch/wasm/configs/kw_defconfig
 new file mode 100644
 --- /dev/null
 +++ b/arch/wasm/configs/kw_defconfig
-@@ -0,0 +1,224 @@
+@@ -0,0 +1,228 @@
 +# unkernel: wasm64 kernel, emulated arm64 user mode (kwemu)
 +# CONFIG_LOCALVERSION_AUTO is not set
 +CONFIG_DEFAULT_HOSTNAME="unkernel"
@@ -130,6 +130,10 @@ new file mode 100644
 +CONFIG_VSOCKETS_DIAG=y
 +# CONFIG_VSOCKETS_LOOPBACK is not set
 +CONFIG_KWVSOCK=y
++# Bluetooth: hci0 while the host has a controller attached (kwbt); the
++# core with LE and BR/EDR, no RFCOMM, BNEP, HIDP or vendor drivers
++CONFIG_BT=y
++CONFIG_BT_KWBT=y
 +# CONFIG_IPV6 is not set
 +# CONFIG_WIRELESS is not set
 +# CONFIG_ETHTOOL_NETLINK is not set

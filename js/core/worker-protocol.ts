@@ -20,6 +20,7 @@ import type { CameraFormat } from "./camera.ts";
 import type { CameraCodec } from "./camera-pixels.ts";
 import type { ShmCall, ShmCallResult, ShmInfo, ShmPlace } from "./shm.ts";
 import type { SerialDown, SerialUp } from "./serial.ts";
+import type { BtDown, BtUp } from "./bluetooth.ts";
 import type { GpuInit, GpuReply, GpuRequest } from "./gl-gpu.ts";
 import type { ExitKind } from "./kernel.ts";
 import type { BootProgress, InstanceStats } from "./instance.ts";
@@ -90,6 +91,12 @@ export interface WorkerBootSpec {
 	 * kernel's requests there and the ports' answers back, in order.
 	 */
 	serial?: number;
+	/**
+	 * kwbt: the worker's kernel offers it. The controller (BluetoothHost and
+	 * the controller object) is the owner's; "bt" batches carry the kernel's
+	 * packets there and the controller's back, in order.
+	 */
+	bluetooth?: boolean;
 	/**
 	 * virtio-gpu (gpu option): the device model runs in the worker, next to
 	 * the kernel; 2D frames come as the display's. "virgl": with 3D, whose
@@ -188,6 +195,8 @@ export type ToWorker =
 	| { t: "shm"; rid: number; call: ShmCall }
 	/** kwserial, the ports' end (the owner's SerialHost) to the kernel's (SerialDevice.receive()), in order. */
 	| { t: "serial"; ops: SerialUp[] }
+	/** kwbt, the controller's end (the owner's BluetoothHost) to the kernel's (BluetoothDevice.receive()), in order. */
+	| { t: "bt"; ops: BtUp[] }
 	/** virtio-gpu 3D: the renderer's capsets and formats (or why there is none). */
 	| { t: "gpu-init"; init?: GpuInit; error?: string }
 	/** virtio-gpu 3D: the answer to a "gpu" request with that rid (a readback's bytes transferred). */
@@ -269,6 +278,8 @@ export type FromWorker =
 	| { t: "vsock-ready"; guestCid: number; rxMax: number }
 	/** kwserial, the kernel's requests (SerialDevice) to the owner's SerialHost.receive(), in order (write data transferred). */
 	| { t: "serial"; ops: SerialDown[] }
+	/** kwbt, the kernel's packets (BluetoothDevice) to the owner's BluetoothHost.receive(), in order (data transferred). */
+	| { t: "bt"; ops: BtDown[] }
 	/**
 	 * The answer to "shm": the result (read's bytes transferred), or the
 	 * ShmError's code and message. After "shm-share", an info result also
