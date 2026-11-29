@@ -14,7 +14,7 @@
 // Imports: generic services (clocks, randomness, console, idle, yield, exit,
 // command line, initrd) are a WASI preview 1 subset (wasi.ts); task
 // switching, kwblk, kwnet, kwfb (display.ts), kwinput (input.ts), kwsnd
-// (sound.ts), kwvsock (vsock.ts), kwshm (shm.ts), kwvirtio (virtio.ts: virtio-gpu,
+// (sound.ts), kwcam (camera.ts), kwvsock (vsock.ts), kwshm (shm.ts), kwvirtio (virtio.ts: virtio-gpu,
 // virtio-gpu.ts), the console window size, the host stack
 // trace and kwemu's JIT tier (kw_host_jit_*, jit.ts) are module "unkernel".
 // Every
@@ -39,7 +39,8 @@ import { DisplayHost, type DisplayMode, type DisplayOption } from "./display.ts"
 import { InputHost, type InputState } from "./input.ts";
 import { Profiler, profileOff, type ProfileOptions, type SamplerHandle, type SamplerInit } from "./profile.ts";
 import { JIT_MIRROR_WORDS, JitHost, jitBufFromMirror, jitStatsFromMirror, sumJitStats, type JitStats, type KwemuStats } from "./jit.ts";
-import { SoundHost, type SoundOption } from "./sound.ts";
+import { SoundHost, type SoundInOption, type SoundOption } from "./sound.ts";
+import { CameraHost, type CameraFrameStore, type CameraOption } from "./camera.ts";
 import { ShmDevice } from "./shm.ts";
 import { HOLD_CLOCK_LAG_MS, SNAPSHOT_COMMIT_TIMEOUT_MS, SnapshotCommitError, awakeTimeout, copySnapshotMemory, restoreSnapshotMemory, snapshotCpuMismatch, snapshotDeviceMismatch, snapshotDiskMismatch, type DeviceSnapshots, type KernelSnapshot, type SnapshotOptions } from "./snapshot.ts";
 import { VirtioHost } from "./virtio.ts";
@@ -170,6 +171,19 @@ export interface KernelConfig {
 	onInput?: (state: InputState) => void;
 	/** Offer a sound card (kwsnd: ALSA playback, sound.ts) and where its PCM goes. Default false: none. */
 	sound?: SoundOption;
+	/**
+	 * Offer capture on the sound card (kwsnd's capture substream, which
+	 * implies the card) and where it comes from (sound.ts SoundSource).
+	 * Default false: playback only.
+	 */
+	soundIn?: SoundInOption;
+	/**
+	 * Offer a camera (kwcam: V4L2 /dev/video0) and where its frames come
+	 * from (camera.ts CameraSource; true: black frames). Default false: none.
+	 */
+	camera?: CameraOption;
+	/** @internal Where the camera's frames are kept for the VA encoder (camera.ts CameraFrameStore; createKernel's, with va). */
+	cameraStore?: CameraFrameStore;
 	/**
 	 * Offer a vsock device (kwvsock: AF_VSOCK, guest CID 3, host CID 2;
 	 * vsock.ts). Default false: the kernel registers no transport. The
@@ -355,6 +369,8 @@ export class Kernel {
 	evdev: InputHost;
 	/** kwsnd's host side (sound.ts): the playback state and the sink. */
 	sound: SoundHost;
+	/** kwcam's host side (camera.ts): the stream and the source. */
+	camera: CameraHost;
 	/** kwvsock's host side (vsock.ts): the packet queues; the protocol is VsockHost's. */
 	vsock: VsockDevice;
 	/** kwshm's host side (shm.ts): requests, page lists and copies; the API is ShmClient's. */
@@ -437,6 +453,10 @@ export class Kernel {
 			const w = this.snapshotWaiter;
 			this.snapshotWaiter = null;
 			w?.reject(new Error(`snapshot: the kernel ended before its consistent point (${res.reason})`));
+			// A camera still streaming, or a capture still open: the source lets its device go (a page's
+			// camera or microphone light).
+			this.camera?.close();
+			this.sound?.closeCapture();
 			try { this.onStage("exit", res); } catch {}
 			r(res);
 		}));
@@ -459,7 +479,8 @@ export class Kernel {
 		this.netRx = [];
 		this.display = new DisplayHost({ enabled: opts.display, memory: () => this.memory, onChange: opts.onDisplay, log: this.log });
 		this.evdev = new InputHost({ enabled: !!opts.display, memory: () => this.memory, raise: () => this.raiseIrq(IRQ_INPUT), onChange: opts.onInput });
-		this.sound = new SoundHost({ enabled: opts.sound, memory: () => this.memory, log: this.log });
+		this.sound = new SoundHost({ enabled: opts.sound, capture: opts.soundIn, memory: () => this.memory, log: this.log });
+		this.camera = new CameraHost({ enabled: opts.camera, store: opts.cameraStore, memory: () => this.memory, log: this.log });
 		this.vsock = new VsockDevice({ enabled: opts.vsock, memory: () => this.memory, raise: () => this.raiseIrq(IRQ_VSOCK), onPacket: opts.onVsockPacket, onInit: opts.onVsockInit });
 		this.shm = new ShmDevice({
 			enabled: opts.shm, memory: () => this.memory, raise: () => this.raiseIrq(IRQ_SHM),
@@ -885,8 +906,8 @@ export class Kernel {
 	}
 
 	/** Which devices this machine has, as a snapshot records them (DeviceSnapshots keys). */
-	devicesPresent(): Record<"display" | "sound" | "vsock" | "shm" | "network" | "gpu", boolean> {
-		return { display: this.display.enabled, sound: this.sound.enabled, vsock: this.vsock.enabled, shm: this.shm.enabled, network: !!this.opts.net, gpu: !!this.gpu };
+	devicesPresent(): Record<"display" | "sound" | "soundIn" | "camera" | "vsock" | "shm" | "network" | "gpu", boolean> {
+		return { display: this.display.enabled, sound: this.sound.enabled, soundIn: this.sound.captureEnabled, camera: this.camera.enabled, vsock: this.vsock.enabled, shm: this.shm.enabled, network: !!this.opts.net, gpu: !!this.gpu };
 	}
 
 	/** The host side of each configured device, at the snapshot point (null: its driver had not started). */
@@ -895,6 +916,8 @@ export class Kernel {
 		if (this.display.enabled) d.display = this.display.probed ? this.display.saveState() : null;
 		if (this.evdev.enabled) d.input = this.evdev.probed ? this.evdev.saveState() : null;
 		if (this.sound.enabled) d.sound = this.sound.probed ? this.sound.saveState() : null;
+		if (this.sound.captureEnabled) d.soundIn = this.sound.probed ? this.sound.saveCaptureState() : null;
+		if (this.camera.enabled) d.camera = this.camera.probed ? this.camera.saveState() : null;
 		if (this.vsock.enabled) d.vsock = this.vsock.probed ? this.vsock.saveState() : null;
 		if (this.shm.enabled) d.shm = this.shm.probed ? this.shm.saveState() : null;
 		if (this.opts.net) d.network = this.netMac ? { mac: [...this.netMac] } : null;
@@ -911,6 +934,8 @@ export class Kernel {
 		if (d.display) this.display.restoreState(d.display);
 		if (d.input) this.evdev.restoreState(d.input);
 		if (d.sound) this.sound.restoreState(d.sound);
+		if (d.soundIn) this.sound.restoreCaptureState(d.soundIn);
+		if (d.camera) this.camera.restoreState(d.camera);
 		if (d.vsock) this.vsock.restoreState(d.vsock);
 		if (d.shm) this.shm.restoreState(d.shm);
 		if (d.gpu) this.virtio.restoreState(d.gpu.transport);
@@ -1117,6 +1142,7 @@ export class Kernel {
 		Object.assign(unkernel, this.display.imports());
 		Object.assign(unkernel, this.evdev.imports());
 		Object.assign(unkernel, this.sound.imports());
+		Object.assign(unkernel, this.camera.imports());
 		Object.assign(unkernel, this.vsock.imports());
 		Object.assign(unkernel, this.shm.imports());
 		Object.assign(unkernel, this.virtio.imports());
@@ -1193,7 +1219,8 @@ export class Kernel {
 			// A disk that changed since the snapshot would not match the restored caches.
 			const why = snapshotCpuMismatch(restore, this.cpus)
 				?? snapshotDiskMismatch(restore.disks ?? [], this.block.disks)
-				?? snapshotDeviceMismatch(restore.devices ?? {}, this.devicesPresent(), this.opts.net?.mac);
+				?? snapshotDeviceMismatch(restore.devices ?? {}, this.devicesPresent(), this.opts.net?.mac)
+				?? (this.camera.enabled ? this.camera.restoreMismatch(restore.devices?.camera) : null);
 			if (why) throw new Error(`snapshot: ${why}`);
 		}
 		const memoryMiB = restore ? restore.memory.byteLength / 1048576 : this.opts.memoryMiB ?? 2048;

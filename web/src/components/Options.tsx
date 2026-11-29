@@ -324,7 +324,7 @@ export function NetworkOptions() {
 	);
 }
 
-/** Display and sound: the framebuffer and input devices, guest GL, sound. */
+/** Display and sound: the framebuffer and input devices, guest GL, sound, the microphone, the camera. */
 export function DisplayOptions() {
 	const cfg = KW.config;
 	const o = useStore((s) => s.options);
@@ -343,6 +343,10 @@ export function DisplayOptions() {
 				<Check id="opt-gl" name="gl" on="on" off="off" value={o.gl} label="Guest GL" blocked={!!glOff} note={glNote} />
 				<Check id="opt-vk" name="vk" on="on" off="off" value={o.vk} label="Guest Vulkan" blocked={!!vkOff} note={vkNote} />
 				<Check id="opt-sound" name="sound" on="on" off="off" value={o.sound} label="Sound" note="ALSA and /dev/dsp" />
+				<Check id="opt-mic" name="mic" on="on" off="off" value={o.mic} label="Microphone" blocked={o.sound === "off"}
+					note={o.sound === "off" ? "Off: needs Sound" : "ALSA capture; the browser asks for the microphone only when a program records"} />
+				<Check id="opt-cam" name="cam" on="on" off="off" value={o.cam} label="Camera"
+					note="V4L2 /dev/video0; the browser asks for the camera only when a program streams" />
 			</Checks>
 		</OptionsForm>
 	);

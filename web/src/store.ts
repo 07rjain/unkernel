@@ -192,6 +192,10 @@ export interface Options {
 	verbose: "clear" | "keep";
 	display: "on" | "off";
 	sound: "on" | "off";
+	/** Microphone (?mic=0: off), with the sound card. */
+	mic: "on" | "off";
+	/** Camera (?cam=0: off). */
+	cam: "on" | "off";
 	append: string;
 	data: "on" | "off";
 	/** The data disk's size in GiB (?datasize=; config.ts DATA_SIZES). */

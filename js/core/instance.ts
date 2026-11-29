@@ -12,7 +12,8 @@ import type { DisplayFrame, DisplayHost, DisplayMode, DisplayOption, DisplaySize
 import type { Evdev, InputHost, InputState, InputStats } from "./input.ts";
 import type { JitStats, KwemuStats } from "./jit.ts";
 import type { ProfileOptions, ProfileReport, SamplerHandle, SamplerInit } from "./profile.ts";
-import type { SoundHost, SoundOption, SoundState, SoundStats } from "./sound.ts";
+import type { SoundHost, SoundInOption, SoundInStats, SoundOption, SoundState, SoundStats } from "./sound.ts";
+import { CameraFrameStore, prepareCamera, type CameraFormat, type CameraOption, type CameraStats } from "./camera.ts";
 import { VsockHost, type Vsock, type VsockStats } from "./vsock.ts";
 import { inlineShm, type Shm, type ShmClient, type ShmStats } from "./shm.ts";
 import type { GpuBackend, VirtioGpuStats } from "./virtio-gpu.ts";
@@ -59,7 +60,7 @@ export interface CreateKernelOptions {
 	 * WorkerOption.transferRestore). `disks` must be the snapshot's disks,
 	 * unchanged since it was taken (same identity and write generation); otherwise createKernel
 	 * rejects, naming the disk, and the caller can boot normally instead.
-	 * The devices must be the snapshot's too: display, sound, vsock, shm
+	 * The devices must be the snapshot's too: display, sound, soundIn, camera, vsock, shm
 	 * and network each given, or not, as when it was taken (a network with
 	 * the same MAC), or createKernel rejects. vsock sessions (spawn(),
 	 * exec(), connect(), fetch(), listeners' connections) and the guest's
@@ -173,11 +174,30 @@ export interface CreateKernelOptions {
 	 */
 	onInput?: (state: InputState) => void;
 	/**
-	 * A sound card (kwsnd: ALSA hw:0,0 and OSS /dev/dsp, playback only):
-	 * true (output dropped) or a sink that receives the PCM chunks with
-	 * their format and the playback state (sound.ts). Default false (no card).
+	 * A sound card (kwsnd: ALSA hw:0,0 and OSS /dev/dsp): true (output
+	 * dropped) or a sink that receives the PCM chunks with their format and
+	 * the playback state (sound.ts). Default false (no card).
 	 */
 	sound?: SoundOption;
+	/**
+	 * Capture on the sound card (hw:0,0's capture substream,
+	 * /dev/snd/pcmC0D0c, and /dev/dsp reads), which it implies: true
+	 * (records silence) or a source (sound.ts SoundSource: pulled with
+	 * read(), or writing the capture ring it gets with onRing();
+	 * js/web/audio-in.ts createAudioIn() is the browser's microphone).
+	 * Default false (playback only).
+	 */
+	soundIn?: SoundInOption;
+	/**
+	 * A camera (kwcam: V4L2 /dev/video0, YUYV and NV12 up to 1280x720 at
+	 * 30 frames a second, and H.264 where the source encodes it): true
+	 * (black frames) or a source (camera.ts CameraSource: told when a
+	 * program starts and stops streaming, and asked for the current frame
+	 * at its rate, or given a compressed stream's sink; js/web/camera.ts
+	 * createCamera() is the browser's camera; its prepare() is awaited
+	 * before the boot). Default false (no device).
+	 */
+	camera?: CameraOption;
 	/**
 	 * A vsock device (kwvsock: AF_VSOCK, guest CID 3, host CID 2): `vsock`
 	 * on the instance listens for guest connections and connects to guest
@@ -379,6 +399,10 @@ export interface InstanceStats extends KernelStats {
 	display?: DisplayStats;
 	evdev?: InputStats;
 	sound?: SoundStats;
+	/** With the soundIn option: the capture stream's counters. */
+	soundIn?: SoundInStats;
+	/** With the camera option: the stream's counters. */
+	camera?: CameraStats;
 	vsock?: VsockStats;
 	shm?: ShmStats;
 	/** virtio-gpu (gpu option): commands, transfers, flushes. */
@@ -472,6 +496,10 @@ export interface KernelHandle {
 	readFrame(out?: Uint8ClampedArray): Promise<DisplayFrame | null>;
 	/** With the sound option: the playback state. */
 	readonly sound: { readonly state: SoundState; readonly playing: boolean } | undefined;
+	/** With the soundIn option: the capture stream's state (`playing`: a program records). */
+	readonly soundIn: { readonly state: SoundState; readonly capturing: boolean } | undefined;
+	/** With the camera option: the running stream (`format` null: none). */
+	readonly camera: { readonly format: CameraFormat | null } | undefined;
 	/**
 	 * With the vsock option: listen() for guest connections to the host
 	 * (CID 2) and connect() to guest listeners (CID 3). In worker mode the
@@ -888,6 +916,8 @@ export class KernelInstance implements KernelHandle {
 			display: k.display.enabled ? { ...k.display.stats } : undefined,
 			evdev: k.evdev.enabled ? { ...k.evdev.stats } : undefined,
 			sound: k.sound.enabled ? { ...k.sound.stats } : undefined,
+			soundIn: k.sound.captureEnabled ? { ...k.sound.captureStats } : undefined,
+			camera: k.camera.enabled ? k.camera.statsNow() : undefined,
 			vsock: this.#vsock ? { ...this.#vsock.stats } : undefined,
 			shm: this.#shm?.stats,
 			gpu: k.gpu ? { ...k.gpu.stats } : undefined,
@@ -907,6 +937,18 @@ export class KernelInstance implements KernelHandle {
 	/** The sound card's host side, if the sound option was set: `playing`, `state`, `stats`. */
 	get sound(): SoundHost | undefined {
 		return this.kernel.sound.enabled ? this.kernel.sound : undefined;
+	}
+
+	/** With the soundIn option: the capture stream's state. */
+	get soundIn(): { readonly state: SoundState; readonly capturing: boolean } | undefined {
+		const h = this.kernel.sound;
+		return h.captureEnabled ? { get state() { return h.captureState; }, get capturing() { return h.capturing; } } : undefined;
+	}
+
+	/** With the camera option: the running stream. */
+	get camera(): { readonly format: CameraFormat | null } | undefined {
+		const c = this.kernel.camera;
+		return c.enabled ? { get format() { return c.format; } } : undefined;
 	}
 
 	/** Memory actually allocated, in MiB. */
@@ -1005,14 +1047,18 @@ export async function createKernelOn(platform: Platform, opts: CreateKernelOptio
 	const vkPrep = prepareVk(opts.vk, !!vopt && !raw, platform.vk?.(), opts.log ?? ((m: string) => console.error(m)));
 	// va: nothing is asked of WebCodecs before the guest's first VA-API connection (va.ts).
 	const vaPrep = prepareVa(opts.va, !!vopt && !raw, opts.log ?? ((m: string) => console.error(m)));
+	// a camera source that probes an encoder (js/web/camera.ts) says what it makes before the kernel asks (camera.ts)
+	await prepareCamera(opts.camera, opts.log ?? ((m: string) => console.error(m)));
+	// the camera's frames, kept for the VA encoder on the thread of the VA host and the camera's source (camera.ts CameraFrameStore)
+	const cameraStore = vaPrep && vaPrep.opts.camera !== false && typeof opts.camera === "object" && opts.camera.read ? new CameraFrameStore() : undefined;
 	if (opts.worker) {
 		checkWorkerOptions(platform, opts);
-		const vm = await createKernelInWorker(platform, opts, progress, glPrep?.gpu, mounts);
+		const vm = await createKernelInWorker(platform, opts, progress, glPrep?.gpu, mounts, cameraStore);
 		vm.startMounts(mounts);
 		vm.startCommands(commands);
 		vm.attachGl(startGl(glPrep, vm.vsock, opts.log ?? ((m: string) => console.error(m))));
 		vm.attachVk(startVk(vkPrep, vm.vsock, opts.log ?? ((m: string) => console.error(m))));
-		vm.attachVa(startVa(vaPrep, vm.vsock, opts.log ?? ((m: string) => console.error(m)), glPrep?.gpu));
+		vm.attachVa(startVa(vaPrep, vm.vsock, opts.log ?? ((m: string) => console.error(m)), glPrep?.gpu, cameraStore));
 		return vm;
 	}
 	const loadOpts = { signal, readFile: platform.readFile, onProgress: progress };
@@ -1081,6 +1127,9 @@ export async function createKernelOn(platform: Platform, opts: CreateKernelOptio
 		onDisplay: opts.onDisplay,
 		onInput: opts.onInput,
 		sound: opts.sound,
+		soundIn: opts.soundIn,
+		camera: opts.camera,
+		cameraStore,
 		gpu: !!opts.gpu,
 		gpuBackend: opts.gpuBackend ?? (glPrep?.gpu && new VirglGpuBackend(inlineGpuLink(glPrep.gpu), log)),
 		vsock: !!vopt,
@@ -1134,7 +1183,7 @@ export async function createKernelOn(platform: Platform, opts: CreateKernelOptio
 	instance.startCommands(commands);
 	instance.attachGl(startGl(glPrep, vsock, log));
 	instance.attachVk(startVk(vkPrep, vsock, log));
-	instance.attachVa(startVa(vaPrep, vsock, log, glPrep?.gpu));
+	instance.attachVa(startVa(vaPrep, vsock, log, glPrep?.gpu, cameraStore));
 	if (signal) {
 		const onAbort = () => instance.stop({ code: 130, reason: "aborted" });
 		if (signal.aborted) onAbort();

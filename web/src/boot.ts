@@ -36,6 +36,7 @@ import { KW } from "./kw.ts";
 import { showcaseFromUrl, waitPort } from "./launcher.ts";
 import { browserNet, browserNetSpec } from "./net.ts";
 import { openCommand } from "./open.ts";
+import { store } from "./prefs.ts";
 import { attachPreview, closePreview, openPreview, previewState, previewSupported, previewUrl } from "./preview.ts";
 import { isRunning, isStopped, ui$ } from "./store.ts";
 import { currentTerminal } from "./termtabs.ts";
@@ -46,9 +47,9 @@ import { clearResumeRequest, setResumeRequest, takeResumeRequest } from "./ui.ts
 import { createTerminals, ctrlCInterrupts, pasteText, setTermFont, termText, TERM_OPTIONS } from "./wterms.ts";
 import { attachWayland, waylandApi } from "./wayland.ts";
 import {
-	BootError, ConsoleRouter, KernelInstance, SnapshotCommitError, WorkerKernel, bundledBoot, createAudioOut, createKernel, loadKernelModule, openDistroDisk, serveWasiPrograms, snapshotDiskMismatch,
+	BootError, ConsoleRouter, KernelInstance, SnapshotCommitError, WorkerKernel, bundledBoot, createAudioIn, createAudioOut, createCamera, createKernel, loadKernelModule, openDistroDisk, serveWasiPrograms, snapshotDiskMismatch,
 	type BlockDevice, type DistroDisk, type BootProgress, type DiskSpec, type DiskState, type DownloadProgress, type Kernel, type KernelHandle, type KernelSnapshot, type SnapshotHoldDecision,
-	type GlStats, type VirglTotals,
+	type CameraColour, type GlStats, type VirglTotals,
 } from "./sdk.ts";
 
 /** The virtio-gpu device's 3D counters (vm.gl.stats.gpu). */
@@ -57,6 +58,17 @@ type GpuRendererStats = NonNullable<GlStats["gpu"]>;
 /** An error tagged with what failed (fetch, compile, memory, boot) and the boot stage it belongs to. */
 type StageError = Error & { kind?: string; stageId?: string };
 const tag = (e: unknown, kind: string, stageId: string): StageError => Object.assign(e instanceof Error ? e : new Error(String(e)), { kind, stageId });
+
+/** The camera's colour space as a load before saw it (`kw.camera-colour`, createCamera's onColorSpace), or null. */
+function cameraColour(): CameraColour | null {
+	try {
+		const c = JSON.parse(store("camera-colour") ?? "null") as CameraColour | null;
+		const str = (v: unknown) => v === null || typeof v === "string";
+		return c && str(c.primaries) && str(c.transfer) && str(c.matrix) && (c.fullRange === null || typeof c.fullRange === "boolean") ? c : null;
+	} catch {
+		return null;
+	}
+}
 
 /** How long the toast after a resume ("Resumed the session suspended …", sayResumed()) shows. */
 const RESUMED_TOAST_MS = 5000;
@@ -673,7 +685,10 @@ export function start(): void {
 	 */
 	let shm = cfg.shm;
 	let shmOwn: boolean | null = null;
-	const sessionDevices = (): SessionDevices => ({ display: cfg.display, sound: cfg.sound, net: cfg.net, data: cfg.data, gl: cfg.gl, gpu: cfg.gpu, shm });
+	/** The camera (kwcam): on unless ?cam=0, and for a resume the session's, as kwshm. */
+	let cam = cfg.cam;
+	let camOwn: boolean | null = null;
+	const sessionDevices = (): SessionDevices => ({ display: cfg.display, sound: cfg.sound, mic: cfg.mic, cam, net: cfg.net, data: cfg.data, gl: cfg.gl, gpu: cfg.gpu, shm });
 	/**
 	 * The devices a suspended session is matched against: this load's, except
 	 * that guest GL and its virtio-gpu device follow the session's (it resumes
@@ -681,10 +696,12 @@ export function start(): void {
 	 * ?gpu=, or the session had GL and this load cannot (no WebGL2, no
 	 * renderer, another distro: the distro is matched anyway). So a session
 	 * saved before GL was on by default (no gl, no gpu) still resumes, as it
-	 * was; a fresh boot uses the options. kwshm always follows the session's.
+	 * was; a fresh boot uses the options. kwshm and the camera always follow
+	 * the session's (a session saved before the camera resumes without one;
+	 * nothing asks for the user's camera until a program streams anyway).
 	 */
 	const sessionDevicesFor = (m: SessionMeta): SessionDevices => {
-		const d = { ...sessionDevices(), shm: !!m.devices.shm };
+		const d = { ...sessionDevices(), shm: !!m.devices.shm, cam: !!m.devices.cam };
 		if (cfg.glFromUrl) return d;
 		const gl = !!m.devices.gl, gpu = !!m.devices.gpu;
 		if (gl && (cfg.glBlocked || !GL_DISTROS.includes(cfg.guest))) return d;
@@ -700,6 +717,11 @@ export function start(): void {
 			shm = !!d.shm;
 			ui.hostLog(`[host] suspended session: resumed ${shm ? "with" : "without"} kwshm (the Wayland desktop), as it was saved; a fresh boot ${cfg.shm ? "has" : "has not"} it`);
 		}
+		if (!!d.cam !== cam) {
+			camOwn = cam;
+			cam = !!d.cam;
+			ui.hostLog(`[host] suspended session: resumed ${cam ? "with" : "without"} the camera, as it was saved; a fresh boot ${cfg.cam ? "has" : "has not"} it`);
+		}
 		if (!!d.gl === cfg.gl && !!d.gpu === cfg.gpu) return;
 		glOwn = { gl: cfg.gl, gpu: cfg.gpu, why: cfg.glWhy };
 		cfg.gl = !!d.gl;
@@ -712,6 +734,10 @@ export function start(): void {
 		if (shmOwn !== null) {
 			shm = shmOwn;
 			shmOwn = null;
+		}
+		if (camOwn !== null) {
+			cam = camOwn;
+			camOwn = null;
 		}
 		if (!glOwn) return;
 		cfg.gl = glOwn.gl;
@@ -1645,6 +1671,10 @@ export function start(): void {
 			onOutput: consoleWrite, log, onProgress,
 			display: cfg.display ? display.size : false, onDisplay: display.onDisplay, onInput: display.onInput,
 			sound: cfg.sound ? createAudioOut({ log }) : false, // Web Audio (js/web/audio.ts), ?sound=0
+			soundIn: cfg.mic ? createAudioIn({ log }) : false, // the microphone (js/web/audio-in.ts), asked for at the first recording; ?mic=0
+			// the camera (js/web/camera.ts), asked for when a program streams; ?cam=0. Its colour space is kept (`kw.camera-colour`)
+			// so H.264 black frames match the camera's from the first stream of a load on (the stream's VUI stays the same)
+			camera: cam ? createCamera({ log, colorSpace: cameraColour(), onColorSpace: (c) => store("camera-colour", JSON.stringify(c)) }) : false,
 			vsock: true, // the terminals (wterms.ts: kwtty sessions)
 		};
 		// Guest GL on this thread's WebGL2 (Debian, on by default; showGl()), read when the kernel is

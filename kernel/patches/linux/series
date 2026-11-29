@@ -26,8 +26,9 @@ wasm-kwnet-an-Ethernet-device-backed-by-the-JavaScri.patch
 wasm-kwfb-a-lazy-framebuffer-read-by-the-JavaScript-.patch
 wasm-kwinput-a-keyboard-a-mouse-and-a-tablet-fed-by-.patch
 tty-sysrq-observe-keyboards-passively-on-wasm-instea.patch
-wasm-kwsnd-ALSA-playback-to-the-JavaScript-host.patch
+wasm-kwsnd-ALSA-playback-and-capture-with-the-JavaSc.patch
 wasm-kwvsock-an-AF_VSOCK-transport-to-the-JavaScript.patch
 wasm-kwshm-host-access-to-the-pages-of-shmem-files.patch
 wasm-kwvirtio-a-virtio-transport-to-the-JavaScript-h.patch
+wasm-kwcam-a-V4L2-camera-fed-by-the-JavaScript-host.patch
 wasm-add-kw_defconfig.patch

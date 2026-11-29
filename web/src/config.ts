@@ -52,6 +52,22 @@
 //                                      (js/web/audio.ts; try `glimmer`). Nothing runs until a
 //                                      program plays; what ended before the first tap or key
 //                                      press (the last 10 s) plays then.
+//   ?mic=0                             no capture on the sound card. By default (with the sound
+//                                      card) hw:0,0 also records (/dev/snd/pcmC0D0c, /dev/dsp
+//                                      reads) from the microphone (js/web/audio-in.ts; try
+//                                      `arecord` from alsa-utils): the browser asks for it only
+//                                      when a guest program starts recording, and lets it go
+//                                      when the program closes the device; silence until then
+//                                      and when refused.
+//   ?cam=0                             no camera. By default the guest has /dev/video0 (kwcam,
+//                                      V4L2: YUYV and NV12 up to 1280x720 at 30 fps, and H.264
+//                                      that the browser encodes where its VideoEncoder can) showing
+//                                      the user's camera (js/web/camera.ts; try `v4l2-ctl` from
+//                                      v4l-utils, ffmpeg, or a browser in the guest): the browser
+//                                      asks for it only when a guest program starts streaming,
+//                                      and lets it go when the program stops; black frames until
+//                                      then and when refused. A resumed session keeps the camera
+//                                      it was saved with.
 //   ?distro=<name> | ?distro=none     the distro image to boot (default debian, else the first;
 //                                      an unknown name boots the default and says so; none: no
 //                                      image, the base shell). Its changes to the root
@@ -240,7 +256,7 @@ export const DEFAULT_CMDLINE = "console=hvc0 rdinit=/init";
 /** localStorage: the saved settings (the header above), a JSON object of strings. */
 export const SETTINGS_KEY = "kw.settings";
 /** The settings' names. ?net=0 is read as ?wisp=0 and never saved. */
-export const SETTING_NAMES: readonly string[] = ["mem", "append", "net", "wisp", "jit", "verbose", "display", "sound", "data", "datasize", "distro", "root", "worker", "shared", "cpus", "autosuspend", "askleave", "gl", "vk"];
+export const SETTING_NAMES: readonly string[] = ["mem", "append", "net", "wisp", "jit", "verbose", "display", "sound", "mic", "cam", "data", "datasize", "distro", "root", "worker", "shared", "cpus", "autosuspend", "askleave", "gl", "vk"];
 
 /** The saved settings ({} where there are none or localStorage refuses). */
 export function loadSettings(): Record<string, string> {
@@ -302,6 +318,10 @@ export interface Config {
 	display: boolean;
 	/** A sound card, played with Web Audio (on unless ?sound=0). */
 	sound: boolean;
+	/** Capture on the sound card from the microphone (on unless ?mic=0; only with the sound card). */
+	mic: boolean;
+	/** A camera (kwcam, /dev/video0) showing the user's camera (on unless ?cam=0). */
+	cam: boolean;
 	/** Attach the data disk (?data=0 turns it off). */
 	data: boolean;
 	/** The data disk's size in GiB (?datasize=; DATA_SIZE_DEFAULT): openDataDisk()'s `size`. */
@@ -586,6 +606,8 @@ export function readConfig(search: string = location.search, saved: Record<strin
 		jit: params.get("jit") !== "0",
 		display: params.get("display") !== "0",
 		sound: params.get("sound") !== "0",
+		mic: params.get("mic") !== "0" && params.get("sound") !== "0",
+		cam: params.get("cam") !== "0",
 		data: params.get("data") !== "0",
 		dataSizeGiB: dataSizeParam(params.get("datasize")),
 		root,

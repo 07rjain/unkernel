@@ -17,7 +17,9 @@ import { isDiskSpec, isNetSpec, type DiskSpec, type DiskState, type NetSpec, typ
 import { distroSpecOf, readOnlySpec, type DistroInfo } from "./distro.ts";
 import type { DisplayFrame, DisplayMode, DisplayOption, DisplaySize } from "./display.ts";
 import type { Evdev, InputState } from "./input.ts";
-import type { SoundOption, SoundState } from "./sound.ts";
+import type { SoundInOption, SoundOption, SoundState } from "./sound.ts";
+import { cameraSourceCodecs, createCameraFrames, type CameraFormat, type CameraFrameStore, type CameraOption } from "./camera.ts";
+import { createChunkRing } from "./camera-chunks.ts";
 import { VsockHost, type VsockStats } from "./vsock.ts";
 import { ShmClient, ShmError, ShmInPlace, type ShmCall, type ShmCallResult, type ShmLocal } from "./shm.ts";
 import { attachOn, connectOn, execOn, spawnOn, ttySessions, type AttachOptions, type ConnectOptions, type ExecOptions, type ExecResult, type GuestSocket, type PipeOptions, type Pty, type PtyOptions, type Subprocess, type TtySessionSnapshot } from "./tty.ts";
@@ -28,7 +30,7 @@ import type { GlHost } from "./gl.ts";
 import type { VkHost } from "./vk.ts";
 import type { VaHost } from "./va.ts";
 import type { GpuRenderer } from "./gl-gpu.ts";
-import { FrameClient, RemoteEvdev, SoundBridge } from "./worker-devices.ts";
+import { CameraBridge, FrameClient, RemoteEvdev, SoundBridge, SoundInBridge } from "./worker-devices.ts";
 import { SharedOwner, newSharedControl, sharedMemoryAvailable, type KernelTransport } from "./worker-shared.ts";
 import type { CreateKernelOptions, InstanceStats, KernelHandle, Platform, BootProgress, VsockOption } from "./instance.ts";
 import type { ExitResult } from "./kernel.ts";
@@ -37,6 +39,7 @@ import { moduleIsMemory64 } from "./kernel.ts";
 import { BootError, loadBytes, loadKernelModule, type BootFailStage, type KernelSource } from "./load.ts";
 import { ConsoleRing, ConsoleRingReader, newConsoleRing } from "./console-ring.ts";
 import { createSoundRing } from "./sound-ring.ts";
+import { createSoundInRing } from "./sound-in-ring.ts";
 import { ConsoleOutput, errorText } from "./output.ts";
 import { SHARED_SNAPSHOT_BYTES, SnapshotCommitError, newSnapshotMemory, receivedSnapshot, restoreSnapshotMemory, sentSnapshot, snapshotTransfer, type KernelSnapshot, type SnapshotOptions } from "./snapshot.ts";
 import type { FromWorker, ToWorker, WorkerBootSpec, WorkerEndpoint, WorkerExit, WorkerSource } from "./worker-protocol.ts";
@@ -146,6 +149,18 @@ export interface WorkerKernelOptions {
 	onDisplay?: (mode: DisplayMode | null) => void;
 	onInput?: (state: InputState) => void;
 	sound?: SoundOption;
+	/** Capture: the source is asked here (SoundInBridge), the kernel's side is the worker's. */
+	soundIn?: SoundInOption;
+	/** The capture ring (sound-in-ring.ts), also sent in the boot spec: written here or by source.onRing. */
+	soundInRing?: SharedArrayBuffer;
+	/** The camera: the source is pulled here (CameraBridge), the kernel's side is the worker's. */
+	camera?: CameraOption;
+	/** The frame mailbox (camera.ts CameraFrames), also sent in the boot spec. */
+	cameraFrames?: SharedArrayBuffer;
+	/** Where the camera's frames are kept for the VA encoder, on this thread (camera.ts CameraFrameStore). */
+	cameraStore?: CameraFrameStore;
+	/** The chunk ring for compressed streams (camera-chunks.ts), also sent in the boot spec. */
+	cameraChunks?: SharedArrayBuffer;
 	/** The vsock protocol runs here (VsockHost); the worker's kernel only passes packets. */
 	vsock?: boolean | VsockOption;
 	/** kwshm: the API (ShmClient) runs here, the calls run in the worker. */
@@ -211,6 +226,11 @@ export class WorkerKernel implements KernelHandle {
 	#frames: FrameClient | undefined;
 	#sound: SoundBridge | undefined;
 	#soundState: SoundState | undefined;
+	#soundIn: SoundInBridge | undefined;
+	#soundInState: SoundState | undefined;
+	#camera: CameraBridge | undefined;
+	/** With the camera option: the stream as the worker last reported it. */
+	#cameraFormat: CameraFormat | null | undefined;
 	#shared: SharedOwner | undefined;
 	#console: ConsoleRingReader | undefined;
 	#encoder: TextEncoder | undefined;
@@ -276,6 +296,14 @@ export class WorkerKernel implements KernelHandle {
 		if (sound) {
 			this.#soundState = { open: false, playing: false, format: null };
 			if (typeof sound === "object") this.#sound = new SoundBridge(sound, post, opts.log, opts.soundRing);
+		}
+		if (opts.soundIn) {
+			this.#soundInState = { open: false, playing: false, format: null };
+			if (typeof opts.soundIn === "object") this.#soundIn = new SoundInBridge(opts.soundIn, post, opts.log, opts.soundInRing);
+		}
+		if (opts.camera) {
+			this.#cameraFormat = null;
+			if (typeof opts.camera === "object") this.#camera = new CameraBridge(opts.camera, post, opts.log, opts.cameraFrames, opts.cameraStore, opts.cameraChunks);
 		}
 		if (opts.vsock) {
 			// Packets for the guest, per burst: through the shared transport's
@@ -378,6 +406,7 @@ export class WorkerKernel implements KernelHandle {
 			this.#skipped = m.skipped;
 			this.#isStarted = true;
 			this.#sound?.startRing();
+			this.#soundIn?.startRing();
 			this.#resolveStarted();
 			break;
 		case "boot-error":
@@ -430,6 +459,21 @@ export class WorkerKernel implements KernelHandle {
 			break;
 		case "sound-wake":
 			this.#sound?.onWake();
+			break;
+		case "sound-in-state":
+			this.#soundInState = m.state;
+			this.#soundIn?.onState(m.state, m.event);
+			break;
+		case "camera-state":
+			this.#cameraFormat = m.format;
+			this.#camera?.onState(m.format, m.gen);
+			break;
+		case "camera-key":
+			this.#camera?.onKey(m.gen);
+			break;
+		case "camera-controls":
+			this.#cameraFormat = m.format;
+			this.#camera?.onControls(m.format, m.gen);
 			break;
 		case "vsock":
 			if (this.#vsock) for (const p of m.packets) this.#vsock.receive(p);
@@ -548,6 +592,8 @@ export class WorkerKernel implements KernelHandle {
 		clearTimeout(this.#stopTimer);
 		this.#evdev?.close();
 		this.#frames?.close();
+		this.#soundIn?.close();
+		this.#camera?.close();
 		this.#shared?.close(() => new ShmError("ECONNABORTED", "read: the kernel exited"));
 		this.#shmInPlace?.close();
 		this.#shmLocal = undefined;
@@ -856,6 +902,17 @@ export class WorkerKernel implements KernelHandle {
 		return s ? { state: s, playing: s.playing } : undefined;
 	}
 
+	/** With the soundIn option: the capture state, as the worker last reported it. */
+	get soundIn(): { readonly state: SoundState; readonly capturing: boolean } | undefined {
+		const s = this.#soundInState;
+		return s ? { state: s, capturing: s.playing } : undefined;
+	}
+
+	/** With the camera option: the stream, as the worker last reported it. */
+	get camera(): { readonly format: CameraFormat | null } | undefined {
+		return this.#cameraFormat === undefined ? undefined : { format: this.#cameraFormat };
+	}
+
 	/**
 	 * See KernelInstance.sync(): a round trip to the worker, which raises
 	 * the sync IRQ and waits for every persistent disk to complete a flush
@@ -1021,7 +1078,7 @@ export class WorkerKernel implements KernelHandle {
  * on 2026-11-14 (.agents/js.md, Worker mode), compiling here started the
  * kernel about 20 ms sooner on Node.
  */
-export async function createKernelInWorker(platform: Platform, opts: CreateKernelOptions & { compileInWorker?: boolean; shared?: boolean; transferRestore?: boolean }, progress: (p: BootProgress) => void, gpu?: GpuRenderer, mounts: ReturnType<typeof parseMounts> = []): Promise<WorkerKernel> {
+export async function createKernelInWorker(platform: Platform, opts: CreateKernelOptions & { compileInWorker?: boolean; shared?: boolean; transferRestore?: boolean }, progress: (p: BootProgress) => void, gpu?: GpuRenderer, mounts: ReturnType<typeof parseMounts> = [], cameraStore?: CameraFrameStore): Promise<WorkerKernel> {
 	const { signal } = opts;
 	const src = opts.kernel ?? platform.defaultKernel();
 	const compileHere = !opts.compileInWorker && !(src instanceof WebAssembly.Module);
@@ -1035,10 +1092,17 @@ export async function createKernelInWorker(platform: Platform, opts: CreateKerne
 	const soundObj = typeof opts.sound === "object" ? opts.sound : undefined;
 	const soundRing = shared && soundObj && (soundObj.onChunk || soundObj.onRing) ? createSoundRing() : undefined;
 	if (soundObj?.onRing && !soundObj.onChunk && !soundRing) log("[sound] onRing needs shared memory, and the sink has no onChunk: no PCM is delivered");
+	const soundInObj = typeof opts.soundIn === "object" ? opts.soundIn : undefined;
+	const soundInRing = shared && soundInObj && (soundInObj.read || soundInObj.onRing) ? createSoundInRing() : undefined;
+	if (soundInObj?.onRing && !soundInObj.read && !soundInRing) log("[sound] the capture source has only onRing, which needs shared memory: the guest records silence");
+	const cameraFrames = shared && typeof opts.camera === "object" && opts.camera.read ? createCameraFrames() : undefined;
+	// (the source's compressed formats, read after createKernel awaited its prepare(); the worker's kernel offers them)
+	const cameraCodecs = typeof opts.camera === "object" ? cameraSourceCodecs(opts.camera) : [];
+	const cameraChunks = shared && cameraCodecs.length ? createChunkRing() : undefined;
 	const endpoint = platform.spawnWorker!();
 	const vm = new WorkerKernel(endpoint, {
 		onOutput: opts.onOutput, onProgress: progress, log, onDiskError: opts.onDiskError,
-		display: opts.display ?? (opts.gpu ? true : undefined), onDisplay: opts.onDisplay, onInput: opts.onInput, sound: opts.sound, soundRing, vsock: opts.vsock ?? true, shm: opts.shm, shared,
+		display: opts.display ?? (opts.gpu ? true : undefined), onDisplay: opts.onDisplay, onInput: opts.onInput, sound: opts.sound, soundRing, soundIn: opts.soundIn, soundInRing, camera: opts.camera, cameraFrames, cameraStore, cameraChunks, vsock: opts.vsock ?? true, shm: opts.shm, shared,
 		console: consoleRing, gpu,
 	});
 	// A snapshot's host file systems are served here again before the worker resumes the kernel.
@@ -1084,6 +1148,8 @@ export async function createKernelInWorker(platform: Platform, opts: CreateKerne
 			compileMs,
 			display: vm.bootDisplay,
 			sound: opts.sound ? { rate: soundObj?.rate, chunks: Boolean(soundObj?.onChunk && !(soundRing && soundObj?.onRing)), ...(soundRing && { ring: soundRing }) } : false,
+			soundIn: opts.soundIn ? { ...(soundInRing && { ring: soundInRing }) } : false,
+			camera: opts.camera ? { ...(cameraFrames && { frames: cameraFrames }), ...(cameraCodecs.length && { compressed: cameraCodecs }), ...(cameraChunks && { chunks: cameraChunks }) } : false,
 			vsock: !!(opts.vsock ?? true),
 			shm: !!opts.shm,
 			gpu: gpu ? "virgl" : !!opts.gpu,

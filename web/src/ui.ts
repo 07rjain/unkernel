@@ -140,6 +140,8 @@ export function createUi(cfg: Config) {
 		verbose: cfg.verbose ? "keep" : "clear",
 		display: cfg.display ? "on" : "off",
 		sound: cfg.sound ? "on" : "off",
+		mic: cfg.settings.mic === "0" ? "off" : "on",
+		cam: cfg.cam ? "on" : "off",
 		append: cfg.baseCmdline,
 		data: cfg.data ? "on" : "off",
 		datasize: String(cfg.dataSizeGiB),
@@ -637,6 +639,8 @@ export function createUi(cfg: Config) {
 		set("verbose", o.verbose === "keep" ? "1" : null);
 		set("display", o.display === "off" ? "0" : null);
 		set("sound", o.sound === "off" ? "0" : null);
+		set("mic", o.mic === "off" ? "0" : null);
+		set("cam", o.cam === "off" ? "0" : null);
 		const append = o.append.trim();
 		set("append", append && append !== DEFAULT_CMDLINE ? append : null);
 		set("data", o.data === "off" ? "0" : null);

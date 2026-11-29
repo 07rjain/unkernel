@@ -131,7 +131,15 @@ with one floor: an image from before kwbox does not boot on a base with it
   `/dev/snd/*` to audio, 0660, by group name; `/dev/fuse` and
   `/dev/dri/renderD*` 0666; the drivers make them at boot, none later),
   udev's links `/dev/fd`, `/dev/stdin`, `/dev/stdout` and `/dev/stderr`,
-  `drm.vblankoffdelay` 100 ms (kernel/devices.md, kwvirtio), and with
+  the camera's udev database entry (`/run/udev/data/c81:0` for kwcam's
+  `/dev/video0`: what v4l_id and 60-persistent-v4l.rules would give it,
+  `ID_V4L_PRODUCT=unkernel host camera`, `ID_V4L_CAPABILITIES=:capture:`,
+  `ID_PATH=platform-kwcam`, the uaccess tag, and its link
+  `/dev/v4l/by-path/platform-kwcam-video-index0`; libudev lists a device
+  node only once udev initialised it, so without it GStreamer's device
+  monitor (cheese), guvcview and PipeWire find no camera; only that entry:
+  no other device gets one, and `/run/udev/control`, which says udev runs,
+  stays absent, 2026-11-29), `drm.vblankoffdelay` 100 ms (kernel/devices.md, kwvirtio), and with
   `kw.wayland=1` wland's relay (`wland --boot`, above).
 - The image's user: every distro image has `user` (uid and gid 1000,
   `/home/user` mode 700, `install_user` in guest/lib/stage.sh; bash on

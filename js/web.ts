@@ -27,6 +27,13 @@ export type { DataDiskNameOptions, HttpDiskOptions, IdbStoreOptions, OpenDataDis
 export { DEFAULT_MEMORY_FALLBACK_MIB, autoMemoryMiB, isMobile } from "./web/memory.ts";
 export { createAudioOut } from "./web/audio.ts";
 export type { AudioOut, AudioOutOptions, AudioOutState, AudioOutStats } from "./web/audio.ts";
+export { createAudioIn } from "./web/audio-in.ts";
+export type { AudioIn, AudioInOptions, AudioInState, AudioInStats } from "./web/audio-in.ts";
+export { createCamera } from "./web/camera.ts";
+export type { Camera, CameraInStats, CameraOptions, CameraState } from "./web/camera.ts";
+export type { CameraColour, CameraEncoderStats } from "./web/camera-encoder.ts";
+export { requestUserMedia, stopUserMedia } from "./web/user-media.ts";
+export type { UserMediaResult } from "./web/user-media.ts";
 export { webCpuBlocker } from "./web/cpu.ts";
 export { serveWasiPrograms } from "./web/wasi.ts";
 

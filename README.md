@@ -265,7 +265,8 @@ at run time, with output that matches the interpreter bit for bit.
 Devices are small paravirtual drivers that talk to the JavaScript host:
 [block](#add-disks) (kwblk), [network](#add-a-network) (kwnet, with a
 user-mode TCP/IP stack in JS), [display, input and
-sound](#display-input-and-sound) (kwfb, kwinput, kwsnd),
+sound](#display-input-and-sound) (kwfb, kwinput, kwsnd), a
+[camera](#display-input-and-sound) (kwcam, V4L2),
 [vsock](#talk-over-vsock) (kwvsock) and [shared memory](#share-memory)
 (kwshm).
 
@@ -563,6 +564,32 @@ Until then the latest `holdSeconds` (10) of what the guest plays are held:
 a clip that has ended by then plays whole, a stream joins live.
 `audio.muted = true` silences it. One sink serves one kernel at a time, and
 outlives it: pass it to the next kernel, or `close()` it.
+
+`soundIn` gives the card a capture substream (what `arecord` or a read of
+`/dev/dsp` records): `createAudioIn()` from `unkernel/web` is the user's
+microphone, asked for only when a guest program starts recording and let
+go when it closes the device (silence until then); anywhere else, a
+source's `read(out, rate)` fills `out` with mono samples in [-1, 1]:
+
+```js
+const vm = await createKernel({ sound: audio, soundIn: createAudioIn() });
+```
+
+`camera` gives the guest `/dev/video0` (V4L2: I420, NV12 and YUYV up to 1280x720
+at 30 frames a second, for `v4l2-ctl`, ffmpeg, GStreamer or a browser in
+the guest): `createCamera()` from `unkernel/web` is the user's camera,
+asked for only when a guest program starts streaming and let go when it
+stops (black frames until then); anywhere else, a source's `read(out,
+format)` writes the current frame in the stream's format, and `true` gives
+black frames. Where the browser's `VideoEncoder` makes H.264, the camera
+offers it too, encoded on the host, so the guest copies the stream instead
+of encoding it (`ffmpeg -f v4l2 -input_format h264 -i /dev/video0 -c:v
+copy out.mkv`), as with a webcam that encodes. The CLI's `--camera` shows
+a test pattern, `--camera=h264` also as H.264.
+
+```js
+const vm = await createKernel({ camera: createCamera() });
+```
 
 ### GL in the guest (browsers)
 

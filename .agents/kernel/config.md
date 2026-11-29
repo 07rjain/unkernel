@@ -72,6 +72,20 @@
   with `vm_map_ram`/`vmap`, which VMALLOC_FLAT cannot, so lz4 files read
   as ENOMEM and an lz4 image with big pclusters (`mkfs.erofs -C`) does
   not mount. microLZMA is off (+21 KB, +8 KB gzip).
+- kwcam (devices.md): MEDIA_SUPPORT, MEDIA_SUPPORT_FILTER with every
+  media category off and MEDIA_SUBDRV_AUTOSELECT off, VIDEO_KWCAM (which
+  selects VIDEO_DEV and VIDEOBUF2_DMA_CONTIG): the V4L2 core, videobuf2 and
+  the driver, no media controller, I2C or other media driver. +241,030
+  bytes lowered (8,771,999 to 9,013,029), +83,017 gzip -n -9 (2,903,918 to
+  2,986,935), +259,726 wasm64, one Wasm page to the minimum of
+  `env.memory` (171 to 172), 64 KiB less RAM available at boot at 512 MiB
+  and 2 GiB, three new imports (`wasm_driver_camera_*`) (2026-11-29, LLVM
+  22.1.8 and Binaryen 133). With the categories on (CAMERA, PLATFORM) the
+  media controller comes along, and the filter's ancillary autoselection
+  brings I2C and I2C_MUX (+43 KB lowered). Its H.264 and controls need
+  no option (the V4L2 control core is VIDEO_DEV's): +2,364 bytes lowered
+  (9,015,334 to 9,017,698), +1,059 gzip -n -9, no new import
+  (2026-11-29).
 - COREDUMP (ELF_CORE follows): the notes come from the ptrace regsets
   (`CORE_DUMP_USE_REGSET`, as arm64), so `gdb prog core` works; +23.5 KB
   lowered (8,553,809 to 8,577,327 bytes), +9.1 KB gzip, +25 KB wasm64,
