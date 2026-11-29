@@ -586,7 +586,7 @@ export class WorkerKernel implements KernelHandle {
 			return;
 		}
 		// The tailnet address in the guest: scripts through kwtty from here; the worker hears the mode in "tunnel-config".
-		if (guest && this.#vsock) ts.attachGuest((script, signal) => this.exec("sh", ["-c", script], { signal }) as Promise<{ exitCode: number | null; stdout: string; stderr: string }>);
+		if (guest && this.#vsock) ts.attachGuest((script, signal) => this.exec("sh", ["-c", script], { signal, user: "root" }) as Promise<{ exitCode: number | null; stdout: string; stderr: string }>);
 		const post = (m: ToWorker, transfer?: ArrayBuffer[]) => { if (!this.#result) this.#endpoint.post(m, transfer); };
 		const flush = () => {
 			const packets = this.#tunnelOut;

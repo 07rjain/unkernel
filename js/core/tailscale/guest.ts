@@ -4,7 +4,8 @@
 // `tailscale0` holding the IPv4 address as a /32, and routes for the
 // tailnet range (and accepted subnet routes) via NetStack's gateway with
 // that address as their source, set up by running a shell script in the
-// guest (kwtty's exec, from the host). The guest's own stack then sends
+// guest (kwtty's exec, from the host, as root: the distro images' sessions
+// are otherwise `user`'s, who may not add links). The guest's own stack then sends
 // tailnet traffic from 100.x and everything else from 10.0.2.15, and
 // takes packets for 100.x as its own (Linux accepts a local address on
 // any interface; rp_filter passes since the route back is the same

@@ -1227,7 +1227,7 @@ export async function createKernelOn(platform: Platform, opts: CreateKernelOptio
 	// The tailnet address in the guest (tailscale0), unless net.tailscale.guestAddress is false or there is no kwtty to set it up.
 	const tsSpec = isNetSpec(opts.net) ? opts.net.tailscale : undefined;
 	if (tailscale && vsock && tsSpec?.guestAddress !== false)
-		tailscale.attachGuest((script, sig) => instance.exec("sh", ["-c", script], { signal: sig }) as Promise<{ exitCode: number | null; stdout: string; stderr: string }>);
+		tailscale.attachGuest((script, sig) => instance.exec("sh", ["-c", script], { signal: sig, user: "root" }) as Promise<{ exitCode: number | null; stdout: string; stderr: string }>);
 	instance.attachGl(startGl(glPrep, vsock, log));
 	instance.attachVk(startVk(vkPrep, vsock, log));
 	instance.attachVa(startVa(vaPrep, vsock, log, glPrep?.gpu, cameraStore));
