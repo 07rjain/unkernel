@@ -175,7 +175,7 @@ export type ToWorker =
 	| { t: "vsock"; packets: Uint8Array[] }
 	/** netTunnel: IPv4 packets from the tunnel for the guest (transferred), in order. */
 	| { t: "tunnel"; packets: Uint8Array[] }
-	/** netTunnel: the tunnel's address, routes and names, whenever they change. */
+	/** netTunnel: the tunnel's address, routes, names and exit node DNS servers, whenever they change. */
 	| { t: "tunnel-config"; config: NetTunnelConfig }
 	/** A kwshm call (shm.ts) for the worker's ShmDevice; answered by "shm-result" with the same rid. */
 	| { t: "shm"; rid: number; call: ShmCall }

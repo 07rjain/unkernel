@@ -1966,9 +1966,13 @@ parts that are easy to get wrong.
   does not answer), has an allow list of Origins (the page's, and
   `http://localhost` for the dev server) and answers anything else,
   including no Origin, with 404. It does not carry UDP, so the page's
-  guest has none beyond DHCP and DNS.
+  guest has none beyond DHCP and DNS (except through a tunnel: tailnet
+  peers, and everything with a Tailscale exit node).
 - Wisp has no DNS, so the guest gets stable fake addresses from
-  198.18.0.0/15 and a bad name fails at connect time. The table holds
+  198.18.0.0/15 and a bad name fails at connect time (with a Tailscale
+  exit node chosen, NetStack forwards the guest's queries through the
+  tunnel instead and refuses the fake addresses given before, net.ts).
+  The table holds
   2^17 - 1 names and, when full, gives the least recently used name's
   address (by lookup or connect) to the new one. The `lookup` option
   replaces the fake table with a real resolver; connect() sends an address

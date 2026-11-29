@@ -9,7 +9,7 @@
 import type { TailscaleSpec } from "../core/devices.ts";
 
 /** The flags that ask for Tailscale (any of them). */
-export const TAILSCALE_FLAGS = ["tailscale", "tailscale-authkey", "tailscale-state", "tailscale-login-server", "tailscale-hostname", "tailscale-accept-routes", "tailscale-rewrite"];
+export const TAILSCALE_FLAGS = ["tailscale", "tailscale-authkey", "tailscale-state", "tailscale-login-server", "tailscale-hostname", "tailscale-accept-routes", "tailscale-rewrite", "tailscale-exit-node"];
 
 /** The spec for these arguments, or undefined when no --tailscale* flag is there. */
 export function tailscaleArgs(args: readonly string[], env: Record<string, string | undefined>): TailscaleSpec | undefined {
@@ -23,6 +23,7 @@ export function tailscaleArgs(args: readonly string[], env: Record<string, strin
 		controlURL: opt("tailscale-login-server"),
 		hostname: opt("tailscale-hostname") ?? "unkernel",
 		acceptRoutes: args.includes("--tailscale-accept-routes"),
+		exitNode: opt("tailscale-exit-node") || undefined,
 		guestAddress: !args.includes("--tailscale-rewrite"),
 	};
 }

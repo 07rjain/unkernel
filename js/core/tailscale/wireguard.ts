@@ -521,14 +521,17 @@ export class WgDevice {
 		return null;
 	}
 
+	// The source's route (longest prefix, over every peer) must be this peer,
+	// as in wireguard-go: a peer with a wider prefix (0.0.0.0/0, an exit
+	// node) does not get the addresses that a longer one gives another peer.
 	#allowedSource(peer: Peer, ip: Uint8Array): boolean {
 		const v = ip[0]! >> 4;
 		if (v === 4) {
 			const src = u32BE(ip, 12);
-			for (const r of peer.allowed4) if (((src & r.mask) >>> 0) === r.net) return true;
+			for (const r of this.#routes4) if (((src & r.mask) >>> 0) === r.net) return r.peer === peer;
 			return false;
 		}
-		for (const r of peer.allowed6) if (prefixMatch(ip, 8, r.addr, r.bits)) return true;
+		for (const r of this.#routes6) if (prefixMatch(ip, 8, r.addr, r.bits)) return r.peer === peer;
 		return false;
 	}
 

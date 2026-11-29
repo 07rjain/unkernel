@@ -52,6 +52,7 @@ const USAGE = `Usage: unkernel [kernel.wasm | --kernel kernel.wasm] [--distro al
        [--no-net | --net-wisp URL] [--net-mtu N] [--no-jit] [--display[=WxH[@DPI]]] [--gpu]
        [--tailscale] [--tailscale-authkey KEY] [--tailscale-state FILE] [--tailscale-login-server URL]
        [--tailscale-hostname NAME] [--tailscale-accept-routes] [--tailscale-rewrite]
+       [--tailscale-exit-node NAME]
        [--sound | --sound-wav FILE] [--sound-in | --sound-in-wav FILE] [--camera[=h264]] [--no-vsock] [--shm] [--worker[=shared|messages]] [--cpus N]
        [--mount HOSTDIR:GUESTPATH[:ro]]... [--forward HOSTPORT:GUESTPORT]... [--wasi]
        [--restore FILE]
@@ -121,6 +122,9 @@ The key is --tailscale-authkey KEY, else TS_AUTHKEY from the environment
 (read only when a --tailscale* option is given; it turns nothing on by
 itself), else the saved state; without one the login is interactive (the
 URL is printed). --tailscale-accept-routes adds the peers' subnet routes,
+--tailscale-exit-node NAME sends all other IPv4 traffic and DNS through
+that peer (its MagicDNS name, host name or 100.x address; it must offer
+itself as an exit node), and none to the backend while it cannot,
 --tailscale-login-server URL names the control server (headscale's
 server_url; default Tailscale's), --tailscale-hostname NAME the node (default
 unkernel), --tailscale-state FILE keeps its keys between runs (made 0600).

@@ -33,11 +33,13 @@
 //   one's frame rate and share, and Vulkan's instances, errors and device
 //   losses; it marks both GPU rows in Resources); Tailscale's item (#tb-ts:
 //   its mark, TailscaleItem: only the centre dot solid while connecting, a
-//   badge and amber when it needs the user, struck through and red on an
+//   badge and amber when it needs the user (a login, an approval, a link's
+//   settings, or an exit node it cannot use, which blocks the guest's
+//   internet: tailscale.ts tailscaleKind()), struck through and red on an
 //   error, every dot faint and the item dim when off, not set up or without
 //   the network; from sm up only, but always while it needs the user), which
 //   opens its panel (TailscalePanel.tsx, #tb-ts-panel: the state, the facts
-//   with copy buttons, the state's action, Log out…, Settings…).
+//   with copy buttons, the exit node, the state's action, Log out…, Settings…).
 //   Last, at the far right,
 //   the Control Center (#tb-status: two
 //   switches in the state's colour, red on an error, dim once halted, green

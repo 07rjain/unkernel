@@ -4,9 +4,10 @@
 // ?showcase, in groups that Settings (Settings.tsx) shows in its sections:
 // MachineOptions (CPUs, memory, worker thread, JIT, verbose boot, kernel
 // command line), DistroOptions (distro, safe mode), StorageOptions (data disk),
-// NetworkOptions (Wisp), TailscaleOptions (Tailscale), DisplayOptions (display, guest GL, guest Vulkan, sound) and
-// SessionOptions (suspend in the background, ask before closing). Reboot
-// saves them in localStorage and reloads (ui.nextSettings()).
+// NetworkOptions (Wisp), DisplayOptions (display, guest GL, guest Vulkan, sound) and
+// SessionOptions (suspend in the background, ask before closing); Tailscale's
+// are TailscaleSettings.tsx, on this file's controls. Reboot saves them in
+// localStorage and reloads (ui.nextSettings()).
 // Terminal style: on/off options are [x] check boxes, Network and Distro are
 // (•) radio choices, CPUs and Memory are sliders over their counts and sizes.
 // FontSize is the same kind of slider; it applies at once and is kept in
@@ -19,10 +20,6 @@
 // page cannot offer it (config.ts vkBlocker()) or the Distro chosen is not one of VK_DISTROS.
 // Suspend in the background (?autosuspend=, autosuspend.ts) offers off, at once, 30 s and 5 min,
 // plus a ?autosuspend= of other seconds; this device's default is marked.
-// Tailscale (?tailscale=1, off by default) is disabled, unticked, with the network off; its
-// fields show while it is on, the login server's key (headscale) under a disclosure. Its auth
-// key is a password field whose value Reboot keeps next to the settings, never in them, only
-// with Tailscale on and for the server chosen (tailscale.ts); a saved one is never shown.
 //
 // The fields are controlled by the store. Besides onChange, native listeners
 // on each group's form (OptionsForm; capture phase, so non-bubbling events
@@ -32,18 +29,20 @@
 // values nextSettings() reads.
 import { useEffect, useRef, useState, type ChangeEvent, type KeyboardEvent, type ReactNode } from "react";
 import { AUTO_SUSPEND_CHOICES, autoSuspendLabel } from "../autosuspend.ts";
-import { DATA_SIZES, DEFAULT_CMDLINE, dataSizeCap, DEFAULT_DISTRO, DISTROS_OFFERED, GL_DISTROS, TAILSCALE_DEFAULT_HOST, TAILSCALE_DEFAULT_SERVER, VK_DISTROS, tailscaleBlocker } from "../config.ts";
+import { DATA_SIZES, DEFAULT_CMDLINE, dataSizeCap, DEFAULT_DISTRO, DISTROS_OFFERED, GL_DISTROS, VK_DISTROS } from "../config.ts";
 import { capitalize, fmtSize } from "../format.ts";
 import { KW } from "../kw.ts";
 import { useStore, type Options as Opts } from "../store.ts";
 import { autoFont } from "../ui.ts";
-import { hasSavedAuthKey } from "../tailscale.ts";
+import { chooseExitNode } from "../tailscale.ts";
 
 /** A field changed: the store's option of its name, or the font size (applied at once). */
-function onField(e: Event | ChangeEvent<HTMLInputElement | HTMLSelectElement>) {
+export function onField(e: Event | ChangeEvent<HTMLInputElement | HTMLSelectElement>) {
 	const t = e.target as HTMLInputElement | HTMLSelectElement;
 	if (!t.name) return;
 	let v = t.value;
+	// The exit node's typed name: chosen once the field is left or Enter pressed (TailscaleSettings.tsx), not on each key.
+	if (t.name === "tsexit" && t.type === "text") { if (e.type === "change") chooseExitNode(t.value); return; }
 	if (t instanceof HTMLInputElement && t.type === "checkbox") v = (t.checked ? t.dataset.on : t.dataset.off) ?? "";
 	else if (t instanceof HTMLInputElement && t.type === "range") v = t.dataset.values?.split(",")[openStop(t, +t.value)] ?? "";
 	else if (t instanceof HTMLInputElement && t.type === "radio" && !t.checked) return;
@@ -61,13 +60,14 @@ function openStop(t: HTMLInputElement, i: number): number {
 }
 
 const pick = (name: string, v: string) => (name === "font" ? KW.ui!.setFont(v)
+	: name === "tsexit" ? chooseExitNode(v)
 	: name === "theme" ? KW.ui!.setTheme(v)
 	: name === "termtheme" ? KW.ui!.setTermTheme(v)
 	: name === "termglass" ? KW.ui!.setTermGlass(v)
 	: KW.ui!.setOption(name as keyof Opts, v as never));
 type FieldName = keyof Opts | "theme" | "termtheme" | "termglass";
 
-function Field({ label, wide, hidden, id, children }: { label: string; wide?: boolean; hidden?: boolean; id?: string; children: ReactNode }) {
+export function Field({ label, wide, hidden, id, children }: { label: string; wide?: boolean; hidden?: boolean; id?: string; children: ReactNode }) {
 	return (
 		<label id={id} hidden={hidden} className={`flex flex-col gap-1.5 text-[11.5px] text-faint ${wide ? "col-span-full" : ""}`}>
 			{label}
@@ -81,7 +81,7 @@ function Field({ label, wide, hidden, id, children }: { label: string; wide?: bo
  * A forced box is shown ticked and disabled, its stored value kept (Worker thread with several CPUs);
  * a blocked one unticked and disabled, its stored value kept (Guest GL with another distro).
  */
-function Check({ id, name, on, off, value, label, note, forced, blocked }: { id: string; name: FieldName; on: string; off: string; value: string; label: string; note?: string; forced?: boolean; blocked?: boolean }) {
+export function Check({ id, name, on, off, value, label, note, forced, blocked }: { id: string; name: FieldName; on: string; off: string; value: string; label: string; note?: string; forced?: boolean; blocked?: boolean }) {
 	const checked = !blocked && (forced || value === on);
 	const locked = forced || blocked;
 	return (
@@ -98,16 +98,17 @@ function Check({ id, name, on, off, value, label, note, forced, blocked }: { id:
 	);
 }
 
-/** (•) one of several. */
-function Radio({ id, name, value, current, label }: { id: string; name: FieldName; value: string; current: string; label: string }) {
+/** (•) one of several; `detail` in a quieter tone after the label; `onPick` for a radio without a name (no option). */
+function Radio({ id, name, value, current, label, detail, onPick }: { id: string; name?: FieldName; value: string; current: string; label: string; detail?: string; onPick?: () => void }) {
 	const checked = value === current;
 	return (
 		<label className="flex cursor-pointer items-center gap-1.5 text-muted select-none hover:text-fg">
-			<input id={id} name={name} type="radio" value={value} checked={checked} onChange={onField} className="peer sr-only" />
+			<input id={id} name={name} type="radio" value={value} checked={checked} onChange={onPick ?? onField} className="peer sr-only" />
 			<span aria-hidden="true" className="whitespace-pre peer-focus-visible:outline-2 peer-focus-visible:outline-accent">
 				<span className="text-faint">(</span><span className={checked ? "text-ok" : ""}>{checked ? "•" : " "}</span><span className="text-faint">)</span>
 			</span>
 			<span className={checked ? "text-fg" : ""}>{label}</span>
+			{detail && <span className="text-faint">{detail}</span>}
 		</label>
 	);
 }
@@ -180,7 +181,7 @@ export function OptionsForm({ children }: { children: ReactNode }) {
 }
 
 /** Enter in a text field reboots, like the button. */
-const enter = (e: KeyboardEvent) => { if (e.key === "Enter") { e.preventDefault(); KW.ui!.reboot(); } };
+export const enter = (e: KeyboardEvent) => { if (e.key === "Enter") { e.preventDefault(); KW.ui!.reboot(); } };
 
 /** A column of check boxes. */
 const Checks = ({ children }: { children: ReactNode }) => <div className="grid grid-cols-[repeat(auto-fit,minmax(220px,1fr))] gap-x-6 gap-y-1.5">{children}</div>;
@@ -325,51 +326,6 @@ export function NetworkOptions() {
 				<input id="opt-wisp" name="wisp" type="text" inputMode="url" placeholder="wss://wisp.example.com/" autoCapitalize="off" autoComplete="off" spellCheck={false}
 					value={o.wisp} onChange={onField} onKeyDown={enter} className="field h-8 px-2.5 text-[12.5px]" />
 			</Field>
-		</OptionsForm>
-	);
-}
-
-/**
- * Tailscale: the toggle and, while it is on, the login server (empty:
- * Tailscale's), the node's host name, an auth key (optional: without one
- * the login is a link, tailscale.ts) and, for headscale, the login server's
- * key. A login server this page cannot reach (config.ts tailscaleBlocker():
- * plain http from an https page...) is said under the fields.
- */
-export function TailscaleOptions() {
-	const o = useStore((s) => s.options);
-	const netOff = o.net === "off";
-	const shown = o.tailscale === "on" && !netOff;
-	const why = shown ? tailscaleBlocker(o.tsserver.trim(), o.tsserverkey.trim()) : null;
-	const text = { type: "text", autoCapitalize: "off", autoComplete: "off", spellCheck: false, onChange: onField, onKeyDown: enter, className: "field h-8 px-2.5 text-[12.5px]" } as const;
-	return (
-		<OptionsForm>
-			<Checks>
-				<Check id="opt-tailscale" name="tailscale" on="on" off="off" value={o.tailscale} label="Tailscale" blocked={netOff}
-					note={netOff ? "Off: needs the network" : "the guest joins your tailnet too (its peers' 100.x addresses, relayed by Tailscale's DERP servers); everything else still goes through Wisp"} />
-			</Checks>
-			<div id="opt-tailscale-fields" hidden={!shown} className="grid grid-cols-[repeat(auto-fit,minmax(220px,1fr))] gap-x-6 gap-y-4">
-				<Field label="Login server (empty: Tailscale's)">
-					<input id="opt-tsserver" name="tsserver" inputMode="url" placeholder={TAILSCALE_DEFAULT_SERVER} value={o.tsserver} {...text} />
-				</Field>
-				<Field label="Host name">
-					<input id="opt-tshost" name="tshost" placeholder={TAILSCALE_DEFAULT_HOST} value={o.tshost} {...text} />
-				</Field>
-				<Field label="Auth key (optional: else you log in with a link)" wide>
-					<input id="opt-tsauthkey" name="tsauthkey" placeholder={hasSavedAuthKey(o.tsserver) ? "one is saved for the next login" : "tskey-auth-…"} value={o.tsauthkey} {...text} type="password" />
-					<small className="text-[11.5px] text-faint">Kept in this browser only, for the next login at this server, then forgotten; never in the URL.</small>
-				</Field>
-				<details className="col-span-full" open={!!o.tsserverkey}>
-					<summary className="cursor-pointer text-[11.5px] text-faint hover:text-muted">headscale</summary>
-					<div className="mt-2">
-						<Field label="Login server key (mkey:…)">
-							<input id="opt-tsserverkey" name="tsserverkey" placeholder="mkey:…" value={o.tsserverkey} {...text} />
-							<small className="text-[11.5px] text-faint">headscale answers the page's request for it without CORS: give its <code>publicKey</code> from <code>curl SERVER/key?v=130</code>.</small>
-						</Field>
-					</div>
-				</details>
-			</div>
-			{why && <small id="opt-tailscale-note" className="text-[11.5px] text-err">Not usable: {why}.</small>}
 		</OptionsForm>
 	);
 }

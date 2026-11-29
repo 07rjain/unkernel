@@ -9,10 +9,14 @@
 // leaves.
 //
 // A peer's prefixes are its own addresses, plus with acceptRoutes the
-// rest of its AllowedIPs (subnet routes); default routes (exit nodes) are
-// never taken. Destinations in `reserved` (the local stack's own ranges:
-// see DEFAULT_RESERVED) are never routed to a peer, and prefixes that lie
-// wholly inside them are dropped.
+// rest of its AllowedIPs (subnet routes). The IPv4 default route
+// (0.0.0.0/0) is taken only from the exit node (`exitNode`, a node ID the
+// client chose), and only if its AllowedIPs list it (advertised and
+// approved): WireGuard then takes any source from it, and as a route it
+// comes after every longer prefix. ::/0 is never taken (no IPv6), nor is
+// a default route from any other peer. Destinations in `reserved` (the
+// local stack's own ranges: see DEFAULT_RESERVED) are never routed to a
+// peer, and prefixes that lie wholly inside them are dropped.
 
 import type { TailNode } from "./control-types.ts";
 import { keyFromText } from "./control-types.ts";
@@ -46,7 +50,39 @@ export interface PeerEntry {
 
 export interface Route4 extends Range4 { bits: number; peer: PeerEntry }
 
-const isDefaultRoute = (p: string) => p === "0.0.0.0/0" || p === "::/0";
+const isDefaultRoute = (p: string) => p === "0.0.0.0/0" || p === "::/0" || prefixKey(p)?.endsWith("/0") === true;
+const DEFAULT4 = "4:00000000/0";
+
+/** Whether a peer offers itself as an exit node: its AllowedIPs hold 0.0.0.0/0 (advertised, and approved by control). */
+export const offersExit = (n: TailNode): boolean => n.AllowedIPs.some((p) => prefixKey(p) === DEFAULT4);
+
+/**
+ * The peer an exit node choice names (case and a trailing dot do not
+ * matter): by a tailnet address, else its MagicDNS name, else that name's
+ * first label, else its host name. Among several, one that offers itself
+ * as an exit node, then the lowest node ID. Undefined if none.
+ */
+export function findExitNode(nodes: readonly TailNode[], choice: string): TailNode | undefined {
+	const c = choice.trim().toLowerCase().replace(/\.$/, "");
+	if (!c) return undefined;
+	const rank = (n: TailNode) => {
+		if (n.Addresses.some((a) => a.replace(/\/\d+$/, "").toLowerCase() === c)) return 0;
+		const name = (n.Name ?? "").toLowerCase().replace(/\.$/, "");
+		if (name && name === c) return 1;
+		if ((name && name.split(".")[0] === c) || (n.ComputedName ?? "").toLowerCase() === c) return 2;
+		if ((n.Hostinfo?.Hostname ?? "").toLowerCase() === c) return 3;
+		return 4;
+	};
+	let best: TailNode | undefined, bestRank = 4;
+	for (const n of nodes) {
+		const r = rank(n);
+		if (r > bestRank || r === 4) continue;
+		if (best && r === bestRank && (offersExit(best) !== offersExit(n) ? offersExit(best) : best.ID < n.ID)) continue;
+		best = n;
+		bestRank = r;
+	}
+	return best;
+}
 
 /** A prefix normalised (host bits cleared), so that equal prefixes compare equal; null if it does not parse. */
 function prefixKey(p: string): string | null {
@@ -63,6 +99,8 @@ export class PeerTable {
 	peers = new Map<string, PeerEntry>();
 	/** IPv4 routes, longest prefix first. */
 	routes: Route4[] = [];
+	/** The exit node's node ID (taken at the next sync()), null for none: its 0.0.0.0/0 is the default route. */
+	exitNode: number | null = null;
 	readonly #acceptRoutes: boolean;
 	readonly #reserved: Range4[];
 	#cache = new Map<number, Route4 | null>();
@@ -107,6 +145,10 @@ export class PeerTable {
 				if (!k || owner.has(k)) continue; // a lower node ID has it
 				owner.set(k, id);
 				list.push(p);
+			}
+			if (node.ID === this.exitNode && offersExit(node) && !owner.has(DEFAULT4)) {
+				owner.set(DEFAULT4, id);
+				list.push("0.0.0.0/0");
 			}
 			wanted.set(id, list);
 		}

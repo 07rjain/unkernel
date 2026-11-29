@@ -252,8 +252,8 @@ export interface Tailscaled {
 	socket: string;
 	/** Runs the tailscale CLI against this daemon; resolves with stdout (rejects on a non-zero exit). */
 	cli(args: string[], timeoutMs?: number): Promise<string>;
-	/** tailscale up against a control URL with an auth key. */
-	up(controlURL: string, authKey: string, hostname: string): Promise<void>;
+	/** tailscale up against a control URL with an auth key (`extra`: more flags, e.g. --advertise-exit-node). */
+	up(controlURL: string, authKey: string, hostname: string, extra?: string[]): Promise<void>;
 	/** tailscale status --json. */
 	status(): Promise<{ Self: Record<string, unknown>; Peer?: Record<string, Record<string, unknown>> }>;
 	/** Its first IPv4 tailnet address. */
@@ -313,8 +313,8 @@ export async function startTailscaled(opts: TailscaledOptions): Promise<Tailscal
 		dir,
 		socket,
 		cli,
-		async up(controlURL, authKey, hostname) {
-			await cli(["up", `--login-server=${controlURL}`, `--authkey=${authKey}`, `--hostname=${hostname}`], 60000);
+		async up(controlURL, authKey, hostname, extra = []) {
+			await cli(["up", `--login-server=${controlURL}`, `--authkey=${authKey}`, `--hostname=${hostname}`, ...extra], 60000);
 		},
 		status,
 		async ip4() {

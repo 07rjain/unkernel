@@ -887,3 +887,186 @@ test("tunnel: a RemoteTunnel takes the guest's address from its config and drops
 	rt.configure({ ipv4: "100.64.0.5", guest: "", claims: ["100.64.0.0/10"], routes: [], names: {}, suffixes: [], known: true, mtu: 1280 });
 	assert.equal(rt.guestAddress, 0);
 });
+
+// --- an exit node: the tunnel takes everything beyond the stack's own ranges, and DNS goes through it ---
+
+class ExitTunnel extends FakeTunnel {
+	/** Destinations with a route (null: all of them, the exit node is usable). */
+	usable = true;
+	exitDNS: { ip: number; port: number }[] | null = [{ ip: ip4("1.1.1.1"), port: 53 }, { ip: ip4("8.8.8.8"), port: 53 }];
+	override routesIPv4(): boolean { return true; }
+	override sendPacket(ip: Uint8Array): boolean {
+		const dst = new DataView(ip.buffer, ip.byteOffset).getUint32(16);
+		if (!this.usable && dst >>> 22 !== ip4("100.64.0.0") >>> 22) return false;
+		this.sent.push(ip.slice());
+		return true;
+	}
+}
+
+function exitStack() {
+	const tun = new ExitTunnel();
+	const out: ReturnType<typeof parse>[] = [];
+	const lookups: string[] = [], conns: string[] = [];
+	const stack = new NetStack({
+		backend: {
+			connect: (a: { host: string; port: number }) => { conns.push(`${a.host}:${a.port}`); return { write() {}, end() {}, destroy() {}, pause() {}, resume() {}, buffered: 0 }; },
+			lookup: async (n: string) => { lookups.push(n); return ["198.18.0.7"]; },
+		} as unknown as NetBackend,
+		tunnel: tun, hostLoopback: true,
+	});
+	stack.output = (f) => out.push(parse(f));
+	return { stack, tun, out, lookups, conns };
+}
+
+const dnsQuery = (name: string, id: number, qtype = 1) => {
+	const labels = name.split(".").flatMap((l) => [l.length, ...new TextEncoder().encode(l)]);
+	return Uint8Array.from([id >> 8, id & 255, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0, ...labels, 0, 0, qtype, 0, 1]);
+};
+
+/** The answer a resolver would send for a query the tunnel carried (one A record). */
+function dnsAnswer(sent: Uint8Array, addr: string, from?: number): Uint8Array {
+	const dv = new DataView(sent.buffer, sent.byteOffset);
+	const q = sent.subarray(28);
+	const r = new Uint8Array(q.length + 16);
+	r.set(q);
+	const rv = new DataView(r.buffer);
+	rv.setUint16(2, 0x8180); rv.setUint16(6, 1);
+	rv.setUint16(q.length, 0xc00c); rv.setUint16(q.length + 2, 1); rv.setUint16(q.length + 4, 1);
+	rv.setUint32(q.length + 6, 60); rv.setUint16(q.length + 10, 4); rv.setUint32(q.length + 12, ip4(addr));
+	const u = new Uint8Array(8 + r.length);
+	const uv = new DataView(u.buffer);
+	uv.setUint16(0, dv.getUint16(22)); uv.setUint16(2, dv.getUint16(20)); uv.setUint16(4, u.length);
+	u.set(r, 8);
+	return rawIp(17, from ?? dv.getUint32(16), dv.getUint32(12), u);
+}
+
+test("exit node: TCP, UDP and ping to the internet go to the tunnel; the stack's own ranges and the gateway stay here", async () => {
+	const { stack, tun, out, conns } = exitStack();
+	stack.send(tcp(40000, ip4("93.184.215.14"), 80, 1, 0, 2));
+	stack.send(udp(5000, ip4("9.9.9.9"), 443, new Uint8Array(4)));
+	const echo = Uint8Array.from([8, 0, 0, 0, 0, 1, 0, 1]);
+	const c = csum(echo, 0, 8);
+	echo[2] = c >> 8; echo[3] = c & 255;
+	stack.send(ipv4(1, GUEST, ip4("8.8.4.4"), echo));
+	assert.deepEqual(tun.sent.map((p) => [p[9], ip4str(new DataView(p.buffer).getUint32(12)), ip4str(new DataView(p.buffer).getUint32(16))]),
+		[[6, "100.64.0.5", "93.184.215.14"], [17, "100.64.0.5", "9.9.9.9"], [1, "100.64.0.5", "8.8.4.4"]]);
+	tun.sent.length = 0;
+	stack.send(tcp(40001, ip4("10.0.2.2"), 8080, 1, 0, 2));
+	for (const d of ["127.0.0.1", "224.0.0.251", "198.18.0.9", "198.51.100.1"]) stack.send(udp(5000, ip4(d), 9, new Uint8Array(1)));
+	assert.equal(tun.sent.length, 0);
+	assert.deepEqual(conns, ["127.0.0.1:8080"], "the gateway (host loopback) keeps the backend");
+	// A reply from an internet source reaches the guest, rewritten.
+	tun.onPacket!(rawIp(17, ip4("9.9.9.9"), TUN, new Uint8Array([1, 187, 19, 136, 0, 8, 0, 0])));
+	assert.equal(out.at(-1)?.dst, GUEST);
+	assert.equal(ip4str(out.at(-1)!.src!), "9.9.9.9");
+});
+
+test("exit node, not usable (fail closed): the internet gets ICMP host unreachable and DNS SERVFAIL, nothing reaches the backend", async () => {
+	const { stack, tun, out, conns, lookups } = exitStack();
+	tun.usable = false;
+	stack.send(tcp(40000, ip4("93.184.215.14"), 80, 1, 0, 2));
+	stack.send(udp(5000, ip4("9.9.9.9"), 443, new Uint8Array(4)));
+	assert.deepEqual(out.map((o) => [o.icmpType, o.f[35]]), [[3, 1], [3, 1]], "host unreachable, both");
+	assert.equal(stack.stats.tunnel!.noRoute, 2);
+	out.length = 0;
+	stack.send(udp(3001, ip4("10.0.2.3"), 53, dnsQuery("example.com", 1)));
+	tun.exitDNS = [];
+	stack.send(udp(3002, ip4("10.0.2.3"), 53, dnsQuery("example.org", 2)));
+	await until(() => out.filter((o) => o.sport === 53).length === 2);
+	for (const port of [3001, 3002]) assert.equal(out.find((o) => o.dport === port)!.payload[3]! & 15, 2, `SERVFAIL (${port})`);
+	assert.deepEqual([conns, lookups], [[], []]);
+	assert.equal(stack.stats.tunnel!.dnsFailed, 2);
+	// No exit node at all: the backend again.
+	tun.exitDNS = null;
+	stack.send(udp(3003, ip4("10.0.2.3"), 53, dnsQuery("example.net", 3)));
+	await until(() => lookups.length === 1);
+	assert.deepEqual(lookups, ["example.net"]);
+});
+
+test("exit node: the backends' name addresses handed out before it was chosen are refused, and a connection to one is reset", () => {
+	const { stack, tun, out, conns } = exitStack();
+	tun.exitDNS = null; // none chosen yet
+	stack.send(tcp(40000, ip4("198.18.0.7"), 80, 1, 0, 2));
+	assert.deepEqual(conns, ["198.18.0.7:80"]);
+	assert.equal(stack.tcp.size, 1);
+	tun.exitDNS = [{ ip: ip4("1.1.1.1"), port: 53 }]; // chosen
+	out.length = 0;
+	stack.send(tcp(40000, ip4("198.18.0.7"), 80, 2, 1, 16));
+	assert.equal(stack.tcp.size, 0);
+	assert.equal(out[0]?.flags, 4, "RST");
+	out.length = 0;
+	stack.send(tcp(40001, ip4("198.51.100.3"), 80, 1, 0, 2));
+	stack.send(udp(5000, ip4("198.18.0.9"), 9, new Uint8Array(1)));
+	assert.deepEqual(out.map((o) => [o.icmpType, o.f[35]]), [[3, 1], [3, 1]], "host unreachable");
+	assert.deepEqual(conns, ["198.18.0.7:80"]);
+	assert.equal(tun.sent.length, 0);
+});
+
+test("exit node DNS: other names go through the tunnel to its servers as they are; MagicDNS and AAAA stay local; a silent server gives way to the next", async () => {
+	const { stack, tun, out, lookups } = exitStack();
+	const answers = () => out.filter((o) => o.sport === 53);
+	const a = (o: ReturnType<typeof parse>) => ip4str(o.dv.getUint32(o.f.length - 4));
+	stack.send(udp(3001, ip4("10.0.2.3"), 53, dnsQuery("example.com", 0x101)));
+	stack.send(udp(3002, ip4("100.100.100.100"), 53, dnsQuery("peer", 0x102)));
+	stack.send(udp(3003, ip4("10.0.2.2"), 53, dnsQuery("example.com", 0x103, 28)));
+	stack.send(udp(3004, ip4("10.0.2.3"), 53, dnsQuery("example.com", 0x104, 15)));
+	await until(() => tun.sent.length === 2 && answers().length === 2);
+	assert.equal(a(answers().find((o) => o.dport === 3002)!), "100.64.0.7", "MagicDNS answered here");
+	const aaaa = answers().find((o) => o.dport === 3003)!;
+	assert.deepEqual([aaaa.payload[3]! & 15, aaaa.dv.getUint16(34 + 8 + 6)], [0, 0], "AAAA: empty, as without an exit node");
+	const [qa, qmx] = tun.sent as [Uint8Array, Uint8Array];
+	const dv = checked(qa);
+	assert.deepEqual([ip4str(dv.getUint32(12)), ip4str(dv.getUint32(16)), dv.getUint16(22)], ["100.64.0.5", "1.1.1.1", 53]);
+	assert.ok(dv.getUint16(20) >= 61000, "a port above the guest's ephemeral range");
+	assert.deepEqual(qa.subarray(28), dnsQuery("example.com", 0x101), "the query as the guest sent it");
+	assert.equal(new DataView(qmx.buffer).getUint16(28), 0x104, "MX goes through too");
+	// A reply from elsewhere, or with another ID, is not the answer (nor the guest's); the server's is.
+	tun.onPacket!(dnsAnswer(qa, "6.6.6.6", ip4("6.6.6.6")));
+	const wrongId = dnsAnswer(qa, "6.6.6.7");
+	wrongId[28] = wrongId[28]! ^ 1;
+	tun.onPacket!(wrongId);
+	assert.equal(answers().length, 2);
+	tun.onPacket!(dnsAnswer(qa, "93.184.215.14"));
+	await until(() => answers().length === 3);
+	const got = answers().find((o) => o.dport === 3001)!;
+	assert.equal(ip4str(got.src!), "10.0.2.3");
+	assert.equal(a(got), "93.184.215.14");
+	assert.equal(got.dv.getUint16(42), 0x101, "the guest's ID");
+	assert.deepEqual(lookups, [], "never the backend");
+	// The MX query: 1.1.1.1 stays silent, so 8.8.8.8 is asked after DNS_FORWARD_MS.
+	const t0 = Date.now();
+	await until(() => tun.sent.length === 3, 4000);
+	assert.ok(Date.now() - t0 > 1500);
+	const third = checked(tun.sent[2]!);
+	assert.equal(ip4str(third.getUint32(16)), "8.8.8.8");
+	tun.onPacket!(dnsAnswer(tun.sent[2]!, "1.2.3.4"));
+	await until(() => answers().length === 4);
+	assert.equal(stack.stats.tunnel!.dnsForwarded, 2);
+	assert.equal(stack.dnsForwards.size, 0);
+});
+
+test("exit node: a RemoteTunnel claims 0.0.0.0/0, routes it only while the exit node is usable, and takes its DNS servers", async () => {
+	const posted: Uint8Array[] = [];
+	const base = { ipv4: "100.64.0.5", names: {}, suffixes: ["ts.test"], known: true, mtu: 1280 };
+	const rt = new RemoteTunnel((p) => posted.push(...p), { ...base, claims: ["100.64.0.0/10", "0.0.0.0/0"], routes: ["100.64.0.7/32"], exitDNS: [] });
+	const out: ReturnType<typeof parse>[] = [];
+	const lookups: string[] = [];
+	const stack = new NetStack({ backend: { connect: () => assert.fail("no backend"), lookup: async (n: string) => { lookups.push(n); return ["1.2.3.4"]; } } as unknown as NetBackend, tunnel: rt });
+	stack.output = (f) => out.push(parse(f));
+	assert.ok(rt.routesIPv4(ip4("93.184.215.14")));
+	assert.deepEqual(rt.exitDNS, []);
+	stack.send(tcp(40000, ip4("93.184.215.14"), 80, 1, 0, 2));
+	assert.deepEqual([out[0]?.icmpType, out[0]?.f[35]], [3, 1], "claimed, no route: host unreachable");
+	rt.configure({ ...base, claims: ["100.64.0.0/10", "0.0.0.0/0"], routes: ["100.64.0.7/32", "0.0.0.0/0"], exitDNS: [{ ip: ip4("1.1.1.1"), port: 53 }] });
+	stack.send(tcp(40001, ip4("93.184.215.14"), 80, 1, 0, 2));
+	stack.send(udp(3001, ip4("10.0.2.3"), 53, dnsQuery("example.com", 7)));
+	await until(() => posted.length === 2);
+	assert.deepEqual(posted.map((p) => ip4str(new DataView(p.buffer, p.byteOffset).getUint32(16))), ["93.184.215.14", "1.1.1.1"]);
+	rt.deliver([dnsAnswer(posted[1]!, "93.184.215.14")]);
+	await until(() => out.some((o) => o.sport === 53));
+	assert.deepEqual(lookups, []);
+	// Cleared: no claim, no DNS servers; the backend again.
+	rt.configure({ ...base, claims: ["100.64.0.0/10"], routes: ["100.64.0.7/32"] });
+	assert.equal(rt.routesIPv4(ip4("93.184.215.14")), false);
+	assert.equal(rt.exitDNS, null);
+});

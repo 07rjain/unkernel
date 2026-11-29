@@ -612,6 +612,163 @@ describe("client without a control server", () => {
 	});
 });
 
+describe("exit node", () => {
+	const keys = [randomBytes(32), randomBytes(32), randomBytes(32), randomBytes(32)];
+	const all = ["0.0.0.0/0", "::/0"];
+	/** peer1 offers itself as an exit node, peer2 has no default route, peer3 offers one and is offline, peer4 offers one too. */
+	const peers = (o: { online1?: boolean } = {}) => [
+		peerNode(1, keys[0]!, ["100.64.0.7/32", "fd7a::7/128"], { AllowedIPs: ["100.64.0.7/32", "fd7a::7/128", ...all], Hostinfo: { Hostname: "exit-box" }, Online: o.online1 ?? true }),
+		peerNode(2, keys[1]!, ["100.64.0.8/32"], { Online: true }),
+		peerNode(3, keys[2]!, ["100.64.0.9/32"], { AllowedIPs: ["100.64.0.9/32", ...all], Online: false }),
+		peerNode(4, keys[3]!, ["100.64.0.10/32"], { AllowedIPs: ["100.64.0.10/32", "192.168.9.0/24", ...all] }),
+	];
+	const INTERNET = parseIp4("93.184.215.14")!;
+
+	test("chosen by short name: 0.0.0.0/0 is its route, the last one; WireGuard takes any source from it; ::/0 and the others' default routes are not taken", () => {
+		const c = new TailscaleClient({ hostname: "t", exitNode: "peer1", log: () => {} });
+		c.applyNetMap(netmap(peers()));
+		assert.deepEqual(c.routeTable().map((r) => `${r.prefix} ${r.peer}`), [
+			"100.64.0.7/32 peer1.ts.test", "100.64.0.8/32 peer2.ts.test", "100.64.0.9/32 peer3.ts.test", "100.64.0.10/32 peer4.ts.test", "0.0.0.0/0 peer1.ts.test",
+		]);
+		assert.equal(c.route("93.184.215.14")?.peer, "peer1.ts.test");
+		assert.equal(c.route("100.64.0.8")?.peer, "peer2.ts.test", "longer prefixes first");
+		assert.equal(c.route("192.168.9.1")?.peer, "peer1.ts.test", "peer4's subnet route is not taken (no acceptRoutes)");
+		for (const local of ["10.0.2.2", "10.0.2.3", "127.0.0.1", "100.100.100.100", "198.18.0.1", "224.0.0.1"]) {
+			assert.equal(c.route(local), undefined, local);
+			assert.equal(c.routesIPv4(parseIp4(local)!), false, local);
+		}
+		const cfg = c.tunnelConfig();
+		assert.deepEqual(cfg.claims, ["100.64.0.0/10", "0.0.0.0/0"]);
+		assert.ok(cfg.routes.includes("0.0.0.0/0"));
+		assert.deepEqual(cfg.exitDNS, [{ ip: parseIp4("1.1.1.1"), port: 53 }, { ip: parseIp4("8.8.8.8"), port: 53 }], "no resolvers in the netmap: the public fallback");
+		const s = c.status();
+		assert.deepEqual(s.exitNode, { selected: "peer1", usable: true, peer: { id: 1, name: "peer1.ts.test", hostname: "exit-box", address: "100.64.0.7", online: true } });
+		assert.deepEqual(s.exitNodes.map((n) => [n.name, n.address, n.online]), [["peer1.ts.test", "100.64.0.7", true], ["peer3.ts.test", "100.64.0.9", false], ["peer4.ts.test", "100.64.0.10", null]]);
+		assert.ok(c.sendPacket(ipv4("100.64.0.5", "93.184.215.14", 17, udp(5000, 53))), "an internet destination has a route now");
+		void c.close();
+	});
+
+	test("WireGuard: the exit node's allowed IPs hold 0.0.0.0/0 (not ::/0); another peer's stay its own", () => {
+		const wg = new WgDevice({ privateKey: randomBytes(32), send() {}, onPacket() {} });
+		const t = new PeerTable();
+		const nodes = peers().map(normalizeNode);
+		t.exitNode = 1;
+		t.sync(nodes, wg);
+		const v4 = (k: Uint8Array) => wg.peer(x25519Public(k))!.allowedIPs.filter((p) => !p.includes(":"));
+		assert.deepEqual(v4(keys[0]!), ["100.64.0.7/32", "0.0.0.0/0"]);
+		assert.deepEqual(wg.peer(x25519Public(keys[0]!))!.allowedIPs.filter((p) => p.includes(":")), ["fd7a:0:0:0:0:0:0:7/128"], "its own IPv6 address, not ::/0");
+		assert.deepEqual(wg.peer(x25519Public(keys[3]!))!.allowedIPs, ["100.64.0.10/32"]);
+		t.exitNode = 4;
+		t.sync(nodes, wg);
+		assert.deepEqual(v4(keys[0]!), ["100.64.0.7/32"], "dropped when the choice moves");
+		assert.deepEqual(wg.peer(x25519Public(keys[3]!))!.allowedIPs, ["100.64.0.10/32", "0.0.0.0/0"]);
+		t.exitNode = 2;
+		t.sync(nodes, wg);
+		assert.ok(!t.routes.some((r) => r.bits === 0), "a peer without a default route gets none");
+		wg.close();
+	});
+
+	test("a choice by full name, host name or 100.x address; case and a trailing dot do not matter", () => {
+		for (const choice of ["PEER1.ts.test.", "exit-box", "100.64.0.7", " peer1 "]) {
+			const c = new TailscaleClient({ hostname: "t", exitNode: choice, log: () => {} });
+			c.applyNetMap(netmap(peers()));
+			assert.equal(c.status().exitNode?.peer?.id, 1, choice);
+			assert.equal(c.status().exitNode?.usable, true, choice);
+			void c.close();
+		}
+	});
+
+	test("fail closed: before the netmap, an unknown name, a peer without the route, an offline one: everything beyond the tailnet is claimed with no route, DNS has no server", () => {
+		const c = new TailscaleClient({ hostname: "t", exitNode: "peer1", log: () => {} });
+		assert.equal(c.routesIPv4(INTERNET), true, "claimed before the first netmap");
+		assert.deepEqual(c.exitDNS, []);
+		assert.deepEqual(c.status().exitNode, { selected: "peer1", usable: false, reason: "not connected" });
+		const cases: [string, string, WireNode[]][] = [
+			["nobody", "not found", peers()],
+			["peer2", "not an exit node", peers()],
+			["peer3", "offline", peers()],
+			["peer1", "offline", peers({ online1: false })],
+		];
+		for (const [choice, reason, ps] of cases) {
+			c.setExitNode(choice);
+			c.applyNetMap(netmap(ps));
+			const s = c.status().exitNode!;
+			assert.deepEqual([s.selected, s.usable, s.reason], [choice, false, reason], choice);
+			assert.equal(c.routesIPv4(INTERNET), true, `${choice}: claimed`);
+			assert.equal(c.route("93.184.215.14"), undefined, `${choice}: no route`);
+			assert.equal(c.sendPacket(ipv4("100.64.0.5", "93.184.215.14", 17, udp(5000, 53))), false);
+			assert.deepEqual(c.exitDNS, [], `${choice}: DNS fails`);
+			const cfg = c.tunnelConfig();
+			assert.ok(cfg.claims.includes("0.0.0.0/0") && !cfg.routes.includes("0.0.0.0/0"), choice);
+		}
+		// Back online (a later netmap): usable again.
+		c.setExitNode("peer1");
+		c.applyNetMap(netmap(peers()));
+		assert.equal(c.status().exitNode!.usable, true);
+		assert.equal(c.route("93.184.215.14")?.peer, "peer1.ts.test");
+		void c.close();
+	});
+
+	test("set to none: exactly the routes, claims and DNS of a node without one", () => {
+		const plain = new TailscaleClient({ hostname: "t", log: () => {} });
+		plain.applyNetMap(netmap(peers()));
+		const c = new TailscaleClient({ hostname: "t", exitNode: "peer1", log: () => {} });
+		c.applyNetMap(netmap(peers()));
+		c.setExitNode(null);
+		assert.deepEqual(c.tunnelConfig(), plain.tunnelConfig());
+		assert.deepEqual(c.routeTable(), plain.routeTable());
+		assert.equal(c.routesIPv4(INTERNET), false);
+		assert.equal(c.exitDNS, null);
+		assert.equal(c.status().exitNode, null);
+		assert.equal(c.exitNode, null);
+		c.setExitNode("");
+		assert.equal(c.exitNode, null, "\"\" is none too");
+		c.setExitNode("peer4");
+		assert.equal(c.route("8.8.8.8")?.peer, "peer4.ts.test");
+		void c.close();
+		void plain.close();
+	});
+
+	test("DNS through it: the netmap's plain IPv4 resolvers (ip:port too), not DoH, IPv6 or the local stack's ranges", () => {
+		const c = new TailscaleClient({ hostname: "t", exitNode: "peer1", log: () => {} });
+		const nm = netmap(peers());
+		nm.dns = { ...nm.dns, Resolvers: [{ Addr: "https://dns.example/dns-query" }, { Addr: "9.9.9.9" }, { Addr: "2620:fe::fe" }, { Addr: "100.100.100.100" }, { Addr: "100.64.0.8:5353" }, { Addr: "9.9.9.9" }] };
+		c.applyNetMap(nm);
+		assert.deepEqual(c.exitDNS, [{ ip: parseIp4("9.9.9.9"), port: 53 }, { ip: parseIp4("100.64.0.8"), port: 5353 }]);
+		void c.close();
+	});
+
+	test("the guest's routes get both halves of IPv4 from the tailnet address (its own default route stays), and lose them with the choice", async () => {
+		const scripts: string[] = [];
+		const c = new TailscaleClient({ hostname: "t", exitNode: "peer1", log: () => {} });
+		c.attachGuest(async (script) => { scripts.push(script); return { exitCode: 0, stdout: "", stderr: "" }; });
+		c.applyNetMap(netmap(peers()));
+		await waitFor(() => c.status().guest.mode === "address", "the guest configured");
+		assert.deepEqual(c.status().guest.routes, ["100.64.0.0/10", "0.0.0.0/1", "128.0.0.0/1"]);
+		assert.match(scripts.at(-1)!, /ip route replace 0\.0\.0\.0\/1 via 10\.0\.2\.2 src 100\.64\.0\.5/);
+		assert.match(scripts.at(-1)!, /ip route replace 128\.0\.0\.0\/1 via 10\.0\.2\.2 src 100\.64\.0\.5/);
+		assert.doesNotMatch(scripts.at(-1)!, /default/);
+		c.setExitNode(null);
+		await waitFor(() => c.status().guest.mode === "address" && c.status().guest.routes?.length === 1, "configured again");
+		assert.deepEqual(c.status().guest.routes, ["100.64.0.0/10"]);
+		assert.match(scripts.at(-1)!, /ip -4 addr flush dev tailscale0/, "the flush drops the halves with the address");
+		await c.close();
+		assert.match(scripts.at(-1)!, /ip link del tailscale0/);
+	});
+
+	test("close ends the claim: a stopped node routes nothing beyond the tailnet range", async () => {
+		const c = new TailscaleClient({ hostname: "t", exitNode: "peer1", log: () => {} });
+		c.applyNetMap(netmap(peers()));
+		await c.close();
+		assert.equal(c.routesIPv4(INTERNET), false);
+		assert.equal(c.routesIPv4(parseIp4("100.64.0.7")!), true);
+		assert.equal(c.exitDNS, null);
+		assert.deepEqual(c.tunnelConfig().claims, ["100.64.0.0/10"]);
+		assert.deepEqual(c.status().exitNodes, []);
+		assert.deepEqual(c.status().exitNode, { selected: "peer1", usable: false, reason: "not connected" });
+	});
+});
+
 test("CLI: TS_AUTHKEY in the environment turns nothing on; a --tailscale* flag does, and then it is the key", () => {
 	const env = { TS_AUTHKEY: "tskey-from-env" };
 	assert.equal(tailscaleArgs([], env), undefined);
@@ -622,4 +779,7 @@ test("CLI: TS_AUTHKEY in the environment turns nothing on; a --tailscale* flag d
 	assert.equal(tailscaleArgs(["--tailscale"], {})?.authKey, undefined);
 	assert.equal(tailscaleArgs(["--tailscale"], env)?.guestAddress, true);
 	assert.equal(tailscaleArgs(["--tailscale-rewrite"], env)?.guestAddress, false);
+	assert.equal(tailscaleArgs(["--tailscale"], env)?.exitNode, undefined);
+	assert.equal(tailscaleArgs(["--tailscale-exit-node", "exit-box"], env)?.exitNode, "exit-box", "the flag alone turns Tailscale on");
+	assert.equal(tailscaleArgs(["--tailscale-exit-node", "exit-box"], env)?.authKey, "tskey-from-env");
 });

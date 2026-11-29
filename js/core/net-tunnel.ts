@@ -28,11 +28,12 @@
 //
 // RemoteTunnel is a NetTunnel for a NetStack in a kernel worker whose
 // tunnel runs on the owner's thread: packets cross as messages, and the
-// routes, names and whether the guest owns the address (all it needs to
+// routes (with an exit node selected, 0.0.0.0/0), names, the DNS servers
+// of an exit node and whether the guest owns the address (all it needs to
 // answer synchronously) come as a NetTunnelConfig whenever they change; a
 // DHCP discover from the guest drops the last at once and is passed on.
 
-import type { NetTunnel } from "./net.ts";
+import type { NetTunnel, NetTunnelResolver } from "./net.ts";
 
 /** Tailscale's (and the default) tunnel MTU. */
 export const TUNNEL_MTU = 1280;
@@ -57,6 +58,8 @@ export interface NetTunnelConfig {
 	/** The address the guest owns itself (NetTunnel.guestAddress), "" when none: packets for it then pass unrewritten. */
 	guest?: string;
 	mtu: number;
+	/** NetTunnel.exitDNS: with an exit node selected, the DNS servers to ask through the tunnel ([] while it cannot); null or absent without one. */
+	exitDNS?: NetTunnelResolver[] | null;
 }
 
 /**
@@ -96,9 +99,12 @@ export interface NetTunnelStats {
 	passed: number;
 	/** Guest packets for the tunnel from neither 10.0.2.15 nor the tunnel address (dropped). */
 	badSource: number;
+	/** Guest DNS queries forwarded through the tunnel (an exit node: NetTunnel.exitDNS) and answered, and those that were not (SERVFAIL). */
+	dnsForwarded: number;
+	dnsFailed: number;
 }
 
-export const newTunnelStats = (): NetTunnelStats => ({ tx: 0, txBytes: 0, rx: 0, rxBytes: 0, noRoute: 0, fragNeeded: 0, segmented: 0, fragmented: 0, dropped: 0, mode: "rewrite", passed: 0, badSource: 0 });
+export const newTunnelStats = (): NetTunnelStats => ({ tx: 0, txBytes: 0, rx: 0, rxBytes: 0, noRoute: 0, fragNeeded: 0, segmented: 0, fragmented: 0, dropped: 0, mode: "rewrite", passed: 0, badSource: 0, dnsForwarded: 0, dnsFailed: 0 });
 
 // ---- checksums ----
 
@@ -418,6 +424,8 @@ export class RemoteTunnel implements NetTunnel {
 	#names = new Map<string, string[]>();
 	#suffixes: string[] = [];
 	#known = false;
+	/** NetTunnel.exitDNS, from the config. */
+	exitDNS: NetTunnelResolver[] | null = null;
 
 	/** `config`: the tunnel as it was when the worker started (it claims its ranges from the first packet on). */
 	constructor(post: (packets: Uint8Array[]) => void, config?: NetTunnelConfig, onReset?: () => void) {
@@ -441,6 +449,7 @@ export class RemoteTunnel implements NetTunnel {
 		this.#claims = c.claims.map(parsePrefix).filter((r): r is Range4 => !!r);
 		this.#routes = c.routes.map(parsePrefix).filter((r): r is Range4 => !!r);
 		this.#names = new Map(Object.entries(c.names));
+		this.exitDNS = c.exitDNS ? c.exitDNS.map((r) => ({ ip: r.ip >>> 0, port: r.port })) : null;
 	}
 
 	routesIPv4(dst: number): boolean {

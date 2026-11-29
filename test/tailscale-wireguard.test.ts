@@ -396,6 +396,20 @@ describe("wireguard device", () => {
 		assert.equal(clock.timers.size, 0);
 	});
 
+	test("allowed IPs: a source goes with its longest prefix, so 0.0.0.0/0 does not cover another peer's addresses", () => {
+		const clock = new FakeClock();
+		const { a, b } = pair(clock);
+		const c = x25519Public(randomBytes(32));
+		a.dev.setPeer(b.pub, { allowedIPs: ["10.0.0.2/32", "0.0.0.0/0"] });
+		a.dev.setPeer(c, { allowedIPs: ["10.0.0.3/32", "10.5.0.0/16"] });
+		b.dev.setPeer(a.pub, { allowedIPs: ["0.0.0.0/0"] });
+		for (const src of ["10.0.0.3", "10.5.1.2", "10.0.0.2", "192.0.2.7"]) b.dev.sendPacket(udp4(src, "10.0.0.1", 1, 2, text(src)));
+		clock.advance(50);
+		assert.deepEqual(payloads(a), ["10.0.0.2", "192.0.2.7"]);
+		a.dev.close();
+		b.dev.close();
+	});
+
 	test("low-order keys: an all-zero DH result is refused", () => {
 		const clock = new FakeClock();
 		const sent: Uint8Array[] = [];

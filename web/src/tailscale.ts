@@ -24,6 +24,18 @@
 // drops it too. Log out (forgetDevice()) expires the node key at the login
 // server where the node runs, and clears that server's node and key.
 //
+// The exit node (Settings' Exit node, the top bar panel's list): a peer that
+// takes all the guest's internet traffic instead of Wisp (the SDK's
+// TailscaleSpec.exitNode). Not a setting either, so no URL sets it: the
+// choice is kept in TAILSCALE_KEY per login server (a name belongs to one
+// tailnet), given to that server's node at boot, and changed at once on a
+// running node (setExitNode(), which saves it); for another server, or with
+// no node this load, Settings' choice is saved by Reboot. Log out keeps it.
+// While it is chosen but not usable (offline, not found, not connected...)
+// the guest's internet traffic is refused rather than sent through Wisp:
+// the top bar's item needs attention then (tailscaleKind()) and a toast says
+// so once.
+//
 // The URL alone does not turn Tailscale on or change its server
 // (config.ts tailscaleAsk): such a load starts no node at all, and the
 // status line and a toast offer "Enable and reboot", which names the server
@@ -37,10 +49,11 @@
 // (store.ts TailscaleView).
 import { KW } from "./kw.ts";
 import { tailscaleServerOrigin, type Config } from "./config.ts";
-import { loadTailscale, type KernelHandle, type TailscaleClient, type TailscaleControlState, type TailscaleEvent, type TailscaleSpec, type TailscaleStatus } from "./sdk.ts";
-import { ui$, type TailscaleView } from "./store.ts";
+import { loadTailscale, type KernelHandle, type TailscaleClient, type TailscaleControlState, type TailscaleEvent, type TailscaleExitNodeStatus, type TailscaleSpec, type TailscaleStatus } from "./sdk.ts";
+import { ui$, type Options, type TailscaleView } from "./store.ts";
+import { openSection } from "./sysapps.ts";
 
-/** localStorage: the Tailscale secrets, a JSON object { nodes?: { <server origin>: state }, authKey?: { server, key } } (the top of this file). */
+/** localStorage: the Tailscale secrets and the exit node, a JSON object { nodes?: { <server origin>: state }, authKey?: { server, key }, exitNodes?: { <server origin>: choice } } (the top of this file). */
 export const TAILSCALE_KEY = "kw.tailscale";
 
 interface Saved {
@@ -48,6 +61,8 @@ interface Saved {
 	nodes: Record<string, TailscaleControlState>;
 	/** An auth key for the next login, with the login server (origin) it was typed for. */
 	authKey?: { server: string; key: string };
+	/** Per login server (its origin): the exit node chosen (Options.tsexit; never ""). */
+	exitNodes: Record<string, string>;
 }
 
 const PRIVKEY = /^privkey:[0-9a-f]{64}$/i;
@@ -61,11 +76,11 @@ function validState(x: unknown): x is TailscaleControlState {
 
 /** The saved secrets (none where they do not parse or localStorage refuses); `invalid`: servers whose node was not valid. */
 function readSaved(): Saved & { invalid: string[] } {
-	const out: Saved & { invalid: string[] } = { nodes: {}, invalid: [] };
+	const out: Saved & { invalid: string[] } = { nodes: {}, exitNodes: {}, invalid: [] };
 	try {
 		const v: unknown = JSON.parse(localStorage.getItem(TAILSCALE_KEY) ?? "{}");
 		if (!v || typeof v !== "object") return out;
-		const o = v as { nodes?: unknown; authKey?: unknown };
+		const o = v as { nodes?: unknown; authKey?: unknown; exitNodes?: unknown };
 		if (o.nodes && typeof o.nodes === "object") {
 			for (const [server, state] of Object.entries(o.nodes as Record<string, unknown>)) {
 				if (validState(state)) out.nodes[server] = state;
@@ -74,6 +89,9 @@ function readSaved(): Saved & { invalid: string[] } {
 		}
 		const a = o.authKey as { server?: unknown; key?: unknown } | undefined;
 		if (a && typeof a.server === "string" && typeof a.key === "string" && a.key) out.authKey = { server: a.server, key: a.key };
+		if (o.exitNodes && typeof o.exitNodes === "object") {
+			for (const [server, choice] of Object.entries(o.exitNodes as Record<string, unknown>)) if (typeof choice === "string" && choice.trim()) out.exitNodes[server] = choice.trim();
+		}
 	} catch {}
 	return out;
 }
@@ -81,8 +99,12 @@ function readSaved(): Saved & { invalid: string[] } {
 /** Saves the secrets (none: removes the key); false where localStorage refuses. */
 function writeSaved(s: Saved): boolean {
 	try {
-		const nodes = Object.keys(s.nodes).length ? { nodes: s.nodes } : {};
-		if (nodes.nodes || s.authKey) localStorage.setItem(TAILSCALE_KEY, JSON.stringify({ ...nodes, ...(s.authKey ? { authKey: s.authKey } : {}) }));
+		const out = {
+			...(Object.keys(s.nodes).length ? { nodes: s.nodes } : {}),
+			...(s.authKey ? { authKey: s.authKey } : {}),
+			...(Object.keys(s.exitNodes).length ? { exitNodes: s.exitNodes } : {}),
+		};
+		if (Object.keys(out).length) localStorage.setItem(TAILSCALE_KEY, JSON.stringify(out));
 		else localStorage.removeItem(TAILSCALE_KEY);
 		return true;
 	} catch {
@@ -94,24 +116,32 @@ function writeSaved(s: Saved): boolean {
 const updateSaved = (f: (s: Saved) => void): boolean => {
 	const s = readSaved();
 	f(s);
-	return writeSaved({ nodes: s.nodes, ...(s.authKey ? { authKey: s.authKey } : {}) });
+	return writeSaved({ nodes: s.nodes, exitNodes: s.exitNodes, ...(s.authKey ? { authKey: s.authKey } : {}) });
 };
 
 /** A node identity is saved for this login server (?tsserver= value; "" is Tailscale's). */
 export const hasSavedNode = (server: string): boolean => !!readSaved().nodes[tailscaleServerOrigin(server)];
 /** An auth key is saved for the next login at this login server. */
 export const hasSavedAuthKey = (server: string): boolean => readSaved().authKey?.server === tailscaleServerOrigin(server);
+/** The exit node saved for this login server ("": none). */
+export const savedExitNode = (server: string): string => readSaved().exitNodes[tailscaleServerOrigin(server)] ?? "";
+/** Settings' exit node is not the one saved for the server chosen there: Reboot saves it (ui.ts optionsChanged()). */
+export const exitPending = (o: Options): boolean => o.tsexit.trim() !== savedExitNode(o.tsserver);
 
 /**
  * Reboot (ui.ts), with the Tailscale options it saves: a typed auth key is
  * kept only with Tailscale on, for that login server; a saved one goes when
- * Tailscale is off or another server is chosen.
+ * Tailscale is off or another server is chosen. The exit node is saved for
+ * that server, Tailscale on or off ("": none).
  */
-export function rebootTailscale(o: { on: boolean; server: string; authKey: string }): void {
+export function rebootTailscale(o: { on: boolean; server: string; authKey: string; exitNode: string }): void {
 	const server = tailscaleServerOrigin(o.server);
+	const exit = o.exitNode.trim();
 	updateSaved((s) => {
 		if (o.on && o.authKey) s.authKey = { server, key: o.authKey };
 		else if (!o.on || s.authKey?.server !== server) delete s.authKey;
+		if (exit) s.exitNodes[server] = exit;
+		else delete s.exitNodes[server];
 	});
 }
 
@@ -136,11 +166,12 @@ export function initialView(cfg: Config): TailscaleView {
 	const ask = cfg.tailscaleAsk;
 	return {
 		state: ask ? "ask" : cfg.tailscale ? "loading" : cfg.tailscaleParam ? "blocked" : "off",
-		name: "", addresses: [], relay: "", peers: 0, online: 0,
+		name: "", addresses: [], relay: "", peers: 0, online: 0, devices: [],
 		server: serverName(cfg.tsServer),
 		...(ask ? { askServer: serverName(ask.server) } : {}),
 		...(cfg.tailscaleWhy ? { error: cfg.tailscaleWhy } : {}),
 		saved: hasSavedNode(cfg.tsServer),
+		exitNodes: [], exitNode: null,
 	};
 }
 
@@ -151,6 +182,9 @@ let client: TailscaleClient | undefined;
 let forgotten = false;
 let shownAuthURL = "";
 let wasLogin = false;
+/** The blocked exit node last seen ("choice reason", "" while none) and its toast's timer (showStatus()). */
+let blockedKey = "";
+let blockedTimer: ReturnType<typeof setTimeout> | undefined;
 
 /**
  * The `net.tailscale` spec of this load (with this server's saved node and
@@ -176,7 +210,9 @@ export async function tailscaleSpec(cfg: Config, log: (m: string) => void): Prom
 	// Logged in already: the auth key is not needed (and is not kept).
 	const loggedIn = !!state?.authorized;
 	if (loggedIn && authKey) updateSaved((s) => { delete s.authKey; });
-	return { ...ts, ...(state ? { state } : {}), ...(!loggedIn && authKey ? { authKey } : {}) };
+	const exitNode = saved.exitNodes[origin];
+	if (exitNode) log(`[host] tailscale: exit node ${exitNode}: the guest's internet traffic goes through it, or nowhere while it cannot`);
+	return { ...ts, ...(state ? { state } : {}), ...(!loggedIn && authKey ? { authKey } : {}), ...(exitNode ? { exitNode } : {}) };
 }
 
 /** A login URL the page may link to and open: http or https only (`new URL`), else null. */
@@ -234,11 +270,114 @@ function showStatus(st: TailscaleStatus): void {
 		relay: region ? region.RegionName || region.RegionCode : st.homeDERP ? `region ${st.homeDERP}` : "",
 		peers: st.peers.length,
 		online: st.peers.filter((p) => p.online).length,
+		devices: st.peers.map((p) => ({ id: p.id, name: p.name, address: p.addresses.find((a) => !a.includes(":")) ?? p.addresses[0] ?? "", online: p.online, routes: p.routes ?? [], exitNode: !!p.exitNode }))
+			.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : a.id - b.id)),
 		error: st.error ?? (waiting && st.authURL !== undefined && !link ? BAD_LOGIN : undefined),
+		exitNodes: st.exitNodes ?? [],
+		exitNode: st.exitNode ?? null,
 	});
 	if (st.state === "running" && wasLogin) {
 		wasLogin = false;
 		KW.ui?.toast(`Tailscale: logged in${st.name ? ` as ${st.name}` : ""}`);
+	}
+	// Connected, but the exit node cannot be used: the guest's internet is blocked; said once (after 2 s, so a passing state is not).
+	const v = ui$().get().tailscale;
+	const key = v.state === "running" && exitBlocked(v) ? `${v.exitNode!.selected} ${v.exitNode!.reason ?? ""}` : "";
+	if (key !== blockedKey) {
+		blockedKey = key;
+		clearTimeout(blockedTimer);
+		if (key) blockedTimer = setTimeout(() => {
+			const now = ui$().get().tailscale;
+			if (exitBlocked(now)) KW.ui?.toast(`Tailscale: exit node ${exitName(now)}: ${exitLine(now)}`, { action: "Exit node…", run: () => openExitSettings(), ms: 15000 });
+		}, 2000);
+	}
+}
+
+/** Settings, Network, at the Tailscale section's exit node. */
+export function openExitSettings(): void {
+	openSection("network");
+	requestAnimationFrame(() => document.getElementById("opt-tsexit")?.scrollIntoView({ block: "nearest" }));
+}
+
+/** This load's node runs (or is starting): an exit node choice applies to it at once. */
+const exitLive = (): boolean => {
+	const st = ui$().get().tailscale.state;
+	return !!client && !forgotten && st !== "stopped" && st !== "logged-out" && st !== "failed";
+};
+
+/**
+ * Changes the running node's exit node ("": none) and saves the choice for
+ * this load's login server (the top bar panel, Settings): from now on, and
+ * at the next boot. Settings' field follows where it names the same server.
+ */
+export function setExitNode(choice: string): void {
+	const c = choice.trim();
+	if (!client || !exitLive()) return;
+	client.setExitNode(c || null);
+	updateSaved((s) => {
+		if (c) s.exitNodes[origin] = c;
+		else delete s.exitNodes[origin];
+	});
+	if (tailscaleServerOrigin(ui$().get().options.tsserver) === origin) KW.ui?.setOption("tsexit", c);
+	showStatus(client.status());
+}
+
+/**
+ * Settings' exit node chosen ("": none): applied at once (and saved) when
+ * this load's node runs at the server chosen there, else kept in the
+ * options for Reboot to save (rebootTailscale()).
+ */
+export function chooseExitNode(choice: string): void {
+	const c = choice.trim();
+	const o = ui$().get().options;
+	if (exitLive() && o.tailscale === "on" && tailscaleServerOrigin(o.tsserver) === origin) setExitNode(c);
+	else KW.ui?.setOption("tsexit", c);
+}
+
+/** Whether the choice from Settings applies at once (exitLive() at the server chosen there), for its note. */
+export const exitAppliesNow = (o: Options): boolean => exitLive() && o.tailscale === "on" && tailscaleServerOrigin(o.tsserver) === origin;
+
+/** An exit node as listed: its MagicDNS name's first label (an address as it is). */
+export function exitShort(n: TailscaleExitNodeStatus): string {
+	return /^\d+(\.\d+){3}$/.test(n.name) ? n.name : n.name.split(".")[0] || n.name;
+}
+/** What choosing a listed exit node saves: its MagicDNS name (its address when it has none). */
+export const exitValue = (n: TailscaleExitNodeStatus): string => (/^\d+$/.test(n.name) && n.address ? n.address : n.name);
+
+/** The listed exit node a choice names (as the SDK finds it: the running choice's peer, else by address, name, its first label, host name), or undefined. */
+export function exitCandidate(v: TailscaleView, choice: string): TailscaleExitNodeStatus | undefined {
+	const c = choice.trim().toLowerCase().replace(/\.$/, "");
+	if (!c) return undefined;
+	if (v.exitNode?.peer && v.exitNode.selected.trim().toLowerCase().replace(/\.$/, "") === c) return v.exitNodes.find((n) => n.id === v.exitNode!.peer!.id);
+	return v.exitNodes.find((n) => n.address === c) ?? v.exitNodes.find((n) => n.name.toLowerCase() === c)
+		?? v.exitNodes.find((n) => n.name.toLowerCase().split(".")[0] === c) ?? v.exitNodes.find((n) => n.hostname.toLowerCase() === c);
+}
+
+/** A live node has an exit node chosen that it cannot use: the guest's internet traffic is refused (fail closed). */
+export function exitBlocked(v: TailscaleView): boolean {
+	return !!v.exitNode && !v.exitNode.usable && !["off", "blocked", "ask", "loading", "failed", "stopped", "logged-out"].includes(v.state);
+}
+
+/** The chosen exit node's name as listed (exitShort()), else the choice as typed; "" with none. */
+export const exitName = (v: TailscaleView): string => (v.exitNode ? (v.exitNode.peer ? exitShort(v.exitNode.peer) : v.exitNode.selected) : "");
+
+/**
+ * The exit node's state, said plainly and without its name (Settings and the
+ * panel show it next to the choice; exitName() for elsewhere), starting with
+ * the state's word: in use, or why not and that internet traffic is blocked;
+ * "" with none chosen.
+ */
+export function exitLine(v: TailscaleView): string {
+	const x = v.exitNode;
+	if (!x) return "";
+	if (x.usable) return `in use: internet traffic goes through it${x.peer?.address ? ` (${x.peer.address})` : ""}`;
+	if (!exitBlocked(v)) return "not in use while the node does not run: the guest's internet goes through Wisp";
+	switch (x.reason) {
+		case "offline": return "offline: internet traffic is blocked";
+		case "not found": return "no such device in the tailnet: internet traffic is blocked";
+		case "not an exit node": return "not an exit node (it does not offer itself, or that is not approved): internet traffic is blocked";
+		case "expired": return "its key has expired: internet traffic is blocked";
+		default: return "waiting for the connection: internet traffic is blocked until then";
 	}
 }
 
@@ -303,25 +442,53 @@ export function tailscaleLine(v: TailscaleView): string {
 	}
 }
 
-/** Once running: the facts Settings and the top bar's item list (no secrets; server-supplied strings, shown as text). */
+/** Once running: the facts Settings lists (no secrets; server-supplied strings, shown as text). The exit node is its control's. */
 export function tailscaleFacts(v: TailscaleView): [string, string][] {
 	if (v.state !== "running") return [];
 	const tailnet = v.name.includes(".") ? v.name.slice(v.name.indexOf(".") + 1) : "";
 	return ([
-		["Address", v.addresses.join(", ")], ["Name", v.name], ["Tailnet", tailnet], ["Home relay", v.relay], ["Peers", `${v.peers} (${v.online} online)`], ["Login server", v.server],
+		["Name", v.name], ["Address", v.addresses.join(", ")], ["Tailnet", tailnet], ["Peers", `${v.peers} (${v.online} online)`], ["Home relay", v.relay], ["Login server", v.server],
 	] as [string, string][]).filter(([, x]) => x);
+}
+
+/** The state in a word or two (the panel's pill, Settings' status); an exit node it cannot use is the caller's to add. */
+export function tailscaleWord(v: TailscaleView): string {
+	return ({
+		running: "Connected", "needs-login": "Needs login", "needs-machine-auth": "Waiting for approval", ask: "Link asks to enable",
+		failed: "Not started", blocked: "Off this boot", off: "Off", stopped: "Stopped", "logged-out": "Logged out",
+	} as Partial<Record<TailscaleView["state"], string>>)[v.state] ?? (tailscaleKind(v) === "error" ? "Cannot reach server" : "Connecting");
+}
+
+/**
+ * What of Settings' Tailscale options differs from this boot's and so waits
+ * for a reboot, as Settings names it ([]: nothing): turning it on or off, the
+ * login server, its key, the host name, a typed auth key, and an exit node
+ * that could not be applied at once (exitPending()).
+ */
+export function tailscalePending(o: Options): string[] {
+	const cfg = cfgRef;
+	if (!cfg) return [];
+	const out: string[] = [];
+	if ((o.tailscale === "on") !== cfg.tailscaleParam) out.push(o.tailscale === "on" ? "Tailscale on" : "Tailscale off");
+	if (o.tsserver.trim().replace(/\/+$/, "") !== cfg.tsServer) out.push("login server");
+	if (o.tsserverkey.trim() !== cfg.tsServerKey) out.push("login server key");
+	if (o.tshost.trim() !== cfg.tsHost) out.push("host name");
+	if (o.tsauthkey.trim()) out.push("auth key");
+	if (exitPending(o)) out.push("exit node");
+	return out;
 }
 
 /**
  * How the top bar's item draws a state (TopBar.tsx TailscaleItem): "ok"
  * connected; "pending" starting or connecting; "attention" needs login,
- * waiting for approval, or a link asks to turn it on; "error" not started or
+ * waiting for approval, a link asks to turn it on, or connected with an
+ * exit node it cannot use (internet blocked); "error" not started or
  * cannot reach its login server; "off" off this boot, stopped, logged out.
  */
 export type TailscaleKind = "ok" | "pending" | "attention" | "error" | "off";
 export function tailscaleKind(v: TailscaleView): TailscaleKind {
 	switch (v.state) {
-		case "running": return "ok";
+		case "running": return exitBlocked(v) ? "attention" : "ok";
 		case "needs-login": case "needs-machine-auth": case "ask": return "attention";
 		case "failed": return "error";
 		case "loading": case "idle": case "starting": case "connecting": return v.error && v.state !== "loading" ? "error" : "pending";
@@ -332,7 +499,7 @@ export function tailscaleKind(v: TailscaleView): TailscaleKind {
 /** The item's short state, for its tooltip and accessible name. */
 export function tailscaleShort(v: TailscaleView): string {
 	switch (v.state) {
-		case "running": return `connected${v.addresses[0] ? `, ${v.addresses[0]}` : ""}`;
+		case "running": return exitBlocked(v) ? `connected; exit node ${exitName(v)}: ${exitLine(v)}` : `connected${v.addresses[0] ? `, ${v.addresses[0]}` : ""}${v.exitNode?.usable ? `, exit node ${exitName(v)}` : ""}`;
 		case "needs-login": return "needs login";
 		case "needs-machine-auth": return "waiting for approval";
 		case "ask": return `a link asks to turn it on (${v.askServer ?? "?"})`;
@@ -348,7 +515,10 @@ export function tailscaleShort(v: TailscaleView): string {
 export function tailscaleCheck(v: TailscaleView): { r: "pass" | "warn" | "info" | "fail"; value: string; note: string } {
 	const where = `login server ${v.server}`;
 	switch (v.state) {
-		case "running": return { r: "pass", value: `${v.addresses[0] ?? "running"}`, note: `${v.name}; home relay ${v.relay || "?"}; ${v.peers} peers (${v.online} online); ${where}` };
+		case "running": return {
+			r: exitBlocked(v) ? "warn" : "pass", value: `${v.addresses[0] ?? "running"}`,
+			note: `${v.name}; home relay ${v.relay || "?"}; ${v.peers} peers (${v.online} online)${v.exitNode ? `; exit node ${v.exitNode.selected}: ${v.exitNode.usable ? "in use" : `not usable (${v.exitNode.reason ?? "?"}), internet traffic blocked`}` : ""}; ${where}`,
+		};
 		case "failed": return { r: "fail", value: "not started", note: v.error ?? "" };
 		case "blocked": return { r: "warn", value: "off this boot", note: v.error ?? "" };
 		case "ask": return { r: "warn", value: "off this boot", note: `the page's URL asks to turn it on with login server ${v.askServer ?? "?"}; not applied without the user (Settings, Network)` };
@@ -391,7 +561,7 @@ export async function forgetDevice(): Promise<void> {
 		delete s.nodes[origin];
 		if (s.authKey?.server === origin) delete s.authKey;
 	});
-	set({ saved: false, authURL: undefined, ...(live ? { state: "logged-out", name: "", addresses: [], relay: "", peers: 0, online: 0 } : {}) });
+	set({ saved: false, authURL: undefined, ...(live ? { state: "logged-out", name: "", addresses: [], relay: "", peers: 0, online: 0, devices: [], exitNodes: [], exitNode: null } : {}) });
 	ui.toast(why ? `Forgotten in this browser, but the login server was not told (${why}): remove the device in its admin console`
 		: loggedIn ? "Logged out of Tailscale: this device's keys are forgotten" : "This device's Tailscale keys are forgotten");
 }

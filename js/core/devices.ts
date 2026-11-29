@@ -109,7 +109,7 @@ export interface NetSpec extends SpecCommon {
 	 * acceptRoutes their subnet routes) through a Tailscale node relayed over DERP, owning
 	 * the node's address on a tailscale0 (guestAddress; else 10.0.2.15 is
 	 * rewritten to it); everything else still goes to
-	 * `backend`. Events (state to save, login URL, status) go to
+	 * `backend`, unless an exit node is chosen (exitNode). Events (state to save, login URL, status) go to
 	 * createKernel's `onTailscale`.
 	 */
 	tailscale?: TailscaleSpec;
@@ -133,6 +133,15 @@ export interface TailscaleSpec {
 	tags?: string[];
 	/** Route the peers' subnet routes too (default false, as tailscaled's --accept-routes). */
 	acceptRoutes?: boolean;
+	/**
+	 * An exit node: a peer (MagicDNS name, short or full, host name, or
+	 * 100.x address) offering 0.0.0.0/0 that takes all the guest's IPv4
+	 * traffic beyond the stack's own ranges, and its DNS (the netmap's
+	 * resolvers, else 1.1.1.1 and 8.8.8.8, asked through it). While it is
+	 * not usable that traffic is refused, never sent to `backend`.
+	 * TailscaleClient.setExitNode() changes it at run time.
+	 */
+	exitNode?: string;
 	/**
 	 * Give the guest the node's IPv4 address (default true): a dummy
 	 * `tailscale0` with it and routes for the tailnet (from the host,

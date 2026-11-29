@@ -498,8 +498,8 @@ deploying the page needs no kernel toolchain.
   page's thread. Its client is a chunk of its own, which only a load with
   the option fetches (`tailscaleSpec()`, before the boot): web/src imports
   only its types and `loadTailscale()`. `?tsserver=`, `?tsserverkey=` and
-  `?tshost=` are settings; the auth key and the node's keys
-  (`onTailscale`'s state) are not: localStorage `kw.tailscale` only, never
+  `?tshost=` are settings; the auth key, the node's keys
+  (`onTailscale`'s state) and the exit node are not: localStorage `kw.tailscale` only, never
   the URL, a log (the login link is replaced there too) or a session, each
   kept for the login server (origin) it belongs to and given only to that
   one (a node per server; one auth key, saved by Reboot only with Tailscale
@@ -511,7 +511,29 @@ deploying the page needs no kernel toolchain.
   and opened only when it is http(s). A login server the page cannot reach
   (config.ts `tailscaleBlocker()`: plain http from an https page, loopback
   excepted) or a client that does not load boots with Wisp only and says
-  why. Checked 2026-11-28 with headless Chromium (scratch scripts, not in
+  why. Settings' section (`TailscaleSettings.tsx`, described at its top)
+  is a setup form (the box, then the login server, its key only for a
+  custom server, an optional auth key, and Reboot and join) until
+  Tailscale was on this boot or a device is saved, then the node's status,
+  the box, the exit node and the server and keys under a disclosure; a
+  change that takes a reboot is named there with Reboot now. The exit node
+  (Settings' select, `#opt-tsexit-select`: None, the peers that offer
+  themselves once this load's node knows them, the other devices shown but
+  disabled, an unlisted choice as the value with its problem, and without
+  a list a name typed instead; the panel's list, below) is kept per login server and given
+  to its node at boot (the SDK's `exitNode`), applied at once to a running
+  node of the server chosen (`setExitNode()`, which saves it), else saved
+  by Reboot; Log out keeps it. While it cannot be used the guest's internet
+  traffic is refused rather than sent through Wisp: the item needs
+  attention, the panel's pill says "Internet blocked" and a toast says why.
+  Checked 2026-11-29 with headless Chromium (a scratch script) on a built
+  page over http on 127.0.0.1, inline and worker mode, against the SDK
+  tests' headscale with a real tailscaled offering itself as an exit node: a
+  name typed before the first boot, then the list, switching and clearing
+  in the panel (HTTP through the exit node or Wisp, by the guest's net
+  stats and the target's log), an unknown name and an offline exit node
+  (refused at once), the saved choice after a reload.
+  Checked 2026-11-28 with headless Chromium (scratch scripts, not in
   `web/test/`) on a built page over http on 127.0.0.1: off (the chunk not
   fetched), a login server with nothing behind it (inline and worker mode:
   the guest boots with Wisp), a blocked server, `?net=0`; and against the
@@ -731,7 +753,11 @@ deploying the page needs no kernel toolchain.
   server; a waiting login's link), values selectable and truncated, each
   address, the name, the tailnet and the link with a copy button
   (`#tb-ts-copy-<key>`: the panel stays, a check for a moment, announced);
-  the footer: Settings… (`#tb-ts-settings`), Log out… (`#tb-ts-logout`,
+  while a node runs and there is a choice or a peer that offers itself,
+  the exit node (`#tb-ts-exit`: its state, `#tb-ts-exit-state`, then
+  None, the listed exit nodes and an unlisted choice as rows with a check,
+  `#tb-ts-exit-none`, `#tb-ts-exit-<node id>`, `#tb-ts-exit-chosen`; a row
+  switches at once and the panel stays); the footer: Settings… (`#tb-ts-settings`), Log out… (`#tb-ts-logout`,
   quiet red, asks first) while logged in, and the state's action as the
   primary button (`#tb-ts-login`, `#tb-ts-ignore` and `#tb-ts-accept`, or
   Set up Tailscale…). One of the three popovers is open at a time.

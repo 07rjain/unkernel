@@ -5,7 +5,8 @@
 // placement, Esc, a press elsewhere, Tab and the arrows through its buttons;
 // a sheet under sm). Top to bottom:
 // - the header: Tailscale's mark (its shape says the state), "Tailscale"
-//   and the state as a pill (its word, in the state's tone);
+//   and the state as a pill (its word, in the state's tone; "Internet
+//   blocked" while connected with an exit node it cannot use);
 // - what the state means (tailscale.ts tailscaleLine()), or once connected
 //   a label/value grid: IPv4, IPv6, Name, Tailnet, Home relay, Peers, Login
 //   server; while a login waits, its link. Values are selectable text (the
@@ -13,6 +14,18 @@
 //   their title; the addresses, the name, the tailnet and the login link each
 //   have a copy button (#tb-ts-copy-<key>) that keeps the panel open, shows a
 //   check for a moment and says "Copied …" to assistive tech;
+// - the devices (#tb-ts-devices), once connected: each of the tailnet's
+//   other devices (#tb-ts-device-<node id>) with a dot for online, its short
+//   name, what it offers (exit node, subnet routes) and its IPv4 address;
+// - the exit node (#tb-ts-exit), while a node runs this load and there is a
+//   choice or a peer that offers itself: "Exit node", what it does now
+//   (#tb-ts-exit-state: through it, or in the attention tone that internet
+//   traffic is blocked and why, tailscale.ts exitLine()), then the choices as
+//   menu rows with a check on the current one: None (#tb-ts-exit-none), each
+//   listed exit node (#tb-ts-exit-<node id>: its name, address, offline) and a
+//   chosen one the list lacks (#tb-ts-exit-chosen). A row switches at once
+//   (tailscale.ts setExitNode(), which saves it for the next boot) and the
+//   panel stays, to show the new state;
 // - the last error control or DERP reported, if any;
 // - the footer: Settings… (#tb-ts-settings: Settings, Network, at the
 //   Tailscale section) on the left; on the right Log out… (#tb-ts-logout,
@@ -27,7 +40,7 @@ import { useEffect, useRef, useState } from "react";
 import { KW } from "../kw.ts";
 import { useStore, type TailscaleView } from "../store.ts";
 import { openSection } from "../sysapps.ts";
-import { acceptTailscaleLink, forgetDevice, ignoreTailscaleLink, openLogin, tailscaleKind, tailscaleLine, type TailscaleKind } from "../tailscale.ts";
+import { acceptTailscaleLink, exitBlocked, exitCandidate, exitLine, exitShort, exitValue, forgetDevice, ignoreTailscaleLink, openLogin, setExitNode, tailscaleKind, tailscaleLine, tailscaleWord, type TailscaleKind } from "../tailscale.ts";
 import { BarPopover, Sep, type PopoverProps } from "./ControlCenter.tsx";
 import { CheckIcon, CopyIcon, TailscaleMark } from "./icons.tsx";
 
@@ -39,11 +52,7 @@ function pill(v: TailscaleView, unset: boolean, noNet: boolean): { word: string;
 	if (noNet) return { word: "Unavailable", kind: "off" };
 	if (unset) return { word: "Off", kind: "off" };
 	const kind = tailscaleKind(v);
-	const word = ({
-		running: "Connected", "needs-login": "Needs login", "needs-machine-auth": "Waiting for approval", ask: "Link asks to enable",
-		failed: "Not started", blocked: "Off this boot", off: "Off", stopped: "Stopped", "logged-out": "Logged out",
-	} as Partial<Record<TailscaleView["state"], string>>)[v.state] ?? (kind === "error" ? "Cannot reach server" : "Connecting");
-	return { word, kind };
+	return { word: v.state === "running" && exitBlocked(v) ? "Internet blocked" : tailscaleWord(v), kind };
 }
 const TONE: Record<TailscaleKind, string> = {
 	ok: "text-ok border-ok/40", pending: "text-muted border-white/15", attention: "text-warn border-warn/45", error: "text-err border-err/45", off: "text-faint border-white/12",
@@ -89,6 +98,71 @@ function rows(v: TailscaleView): Row[] {
 		{ key: "peers", label: "Peers", value: `${v.peers} (${v.online} online)` },
 		{ key: "server", label: "Login server", value: v.server },
 	] as Row[]).filter((r) => r.value);
+}
+
+/** The node runs (or starts) this load: its exit node can be switched. */
+const LIVE: readonly TailscaleView["state"][] = ["idle", "starting", "needs-login", "needs-machine-auth", "connecting", "running"];
+
+/** One exit node choice, a menu row with a check on the current one; it switches at once and the panel stays. */
+function ExitRow({ id, on, label, detail, onPick }: { id: string; on: boolean; label: string; detail?: string; onPick: () => void }) {
+	return (
+		<button id={id} type="button" role="menuitemradio" aria-checked={on} onClick={onPick}
+			className={`mx-1 flex min-w-0 items-center gap-2.5 rounded-lg px-2 py-1.5 text-left text-[12px] hover:bg-white/10 hover:text-fg focus-visible:bg-white/10 focus-visible:text-fg focus-visible:outline-none pointer-coarse:py-2.5 ${on ? "text-fg" : "text-muted"}`}>
+			<span aria-hidden="true" className="inline-flex w-[13px] flex-none justify-center text-ok">{on && <CheckIcon size={12} />}</span>
+			<span className="truncate">{label}</span>
+			{detail && <span className="ml-auto flex-none pl-3 text-[11px] text-faint">{detail}</span>}
+		</button>
+	);
+}
+
+/** The tailnet's other devices: a dot for online, the short name, what it offers (exit node, routes) and its address. */
+function Devices({ v }: { v: TailscaleView }) {
+	return (
+		<div id="tb-ts-devices" className="flex flex-col pb-1.5">
+			<div className="px-3 pb-1 font-sans text-[11px] text-faint">Devices</div>
+			<ul className="flex max-h-40 flex-col overflow-y-auto px-3">
+				{v.devices.map((d) => {
+					const subnets = d.routes.filter((r) => !r.endsWith("/0"));
+					const offers = [d.exitNode ? "exit node" : "", subnets.length ? subnets.join(", ") : ""].filter(Boolean).join(" · ");
+					return (
+						<li key={d.id} id={`tb-ts-device-${d.id}`} className="flex min-w-0 items-center gap-2 py-0.5 text-[11.5px]" title={`${d.name}${d.routes.length ? `\nroutes: ${d.routes.join(", ")}` : ""}`}>
+							<span aria-hidden="true" className={`size-1.5 flex-none rounded-full ${d.online ? "bg-ok" : d.online === false ? "bg-white/20" : "bg-white/40"}`} />
+							<span className={`min-w-0 truncate select-text ${d.online === false ? "text-muted" : "text-fg"}`}>{d.name.split(".")[0] || d.name}</span>
+							<span className="sr-only">{d.online ? "online" : d.online === false ? "offline" : ""}</span>
+							{offers && <span className="min-w-0 flex-shrink truncate font-sans text-[11px] text-faint">{offers}</span>}
+							<span className="ml-auto flex-none pl-2 text-[11px] text-muted select-text">{d.address}</span>
+						</li>
+					);
+				})}
+			</ul>
+		</div>
+	);
+}
+
+/** The exit node: what it does now, and the choices (the top of this file). */
+function ExitNode({ v }: { v: TailscaleView }) {
+	const sel = v.exitNode;
+	const chosen = sel ? exitCandidate(v, sel.selected) : undefined;
+	const blocked = exitBlocked(v);
+	const state = sel ? exitLine(v) : "none: the guest's internet goes through Wisp";
+	return (
+		<div id="tb-ts-exit" data-blocked={blocked ? "" : undefined} className="flex flex-col pb-1.5">
+			<div className="flex min-w-0 items-baseline gap-3 px-3 pb-1">
+				<span className="font-sans text-[11px] whitespace-nowrap text-faint">Exit node</span>
+				<span id="tb-ts-exit-state" className={`min-w-0 flex-1 text-right font-sans text-[11.5px] leading-snug break-words select-text ${blocked ? "text-warn" : sel?.usable ? "text-fg" : "text-muted"}`}>
+					{state.charAt(0).toUpperCase() + state.slice(1)}
+				</span>
+			</div>
+			<div role="group" aria-label="Exit node" className="flex max-h-44 flex-col overflow-y-auto">
+				<ExitRow id="tb-ts-exit-none" on={!sel} label="None" detail="Wisp" onPick={() => setExitNode("")} />
+				{v.exitNodes.map((n) => (
+					<ExitRow key={n.id} id={`tb-ts-exit-${n.id}`} on={!!sel && chosen?.id === n.id} label={exitShort(n)}
+						detail={`${n.address}${n.online === false ? ", offline" : ""}`} onPick={() => setExitNode(exitValue(n))} />
+				))}
+				{sel && !chosen && <ExitRow id="tb-ts-exit-chosen" on label={sel.selected} detail={sel.reason ?? ""} onPick={() => setExitNode(sel.selected)} />}
+			</div>
+		</div>
+	);
 }
 
 export function TailscalePanel(props: PopoverProps) {
@@ -145,6 +219,8 @@ export function TailscalePanel(props: PopoverProps) {
 							))}
 						</dl>
 					)}
+					{!noNet && !unset && v.state === "running" && v.devices.length > 0 && <Devices v={v} />}
+					{!noNet && !unset && LIVE.includes(v.state) && (v.exitNode || v.exitNodes.length > 0) && <ExitNode v={v} />}
 					{v.error && !noNet && !unset && v.state !== "failed" && v.state !== "blocked" && (
 						<p className="px-3 pb-2 font-sans text-[11px] leading-snug break-words text-warn select-text">{v.error}</p>
 					)}

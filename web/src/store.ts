@@ -7,7 +7,7 @@
 // terminals' state is termtabs.ts's, the windows' wm.ts's.
 import { useSyncExternalStore } from "react";
 import type { KWError } from "./kw.ts";
-import type { TailscaleState } from "./sdk.ts";
+import type { TailscaleExitNodeStatus, TailscaleExitStatus, TailscaleState } from "./sdk.ts";
 
 export type State = "checking" | "loading" | "booting" | "running" | "halted" | "error";
 export type CheckResult = "pass" | "fail" | "warn" | "info";
@@ -208,12 +208,18 @@ export interface TailscaleView {
 	relay: string;
 	peers: number;
 	online: number;
+	/** The tailnet's other devices, by name: the IPv4 address, whether control says it is online (null: not said), the routes it offers beyond its addresses and whether it offers itself as an exit node. */
+	devices: { id: number; name: string; address: string; online: boolean | null; routes: string[]; exitNode: boolean }[];
 	/** The login server's name (Tailscale, or the host of ?tsserver=). */
 	server: string;
 	/** Why it is blocked or failed, or the last error control or DERP reported. */
 	error?: string;
 	/** A node identity is saved in this browser for this load's login server (tailscale.ts). */
 	saved: boolean;
+	/** The peers that offer themselves as exit nodes (offline ones too), by name; [] before the first netmap. */
+	exitNodes: TailscaleExitNodeStatus[];
+	/** The running node's exit node: the choice, the peer it names and whether it is usable (else why not); null with none chosen or no node. */
+	exitNode: TailscaleExitStatus | null;
 }
 
 export interface Options {
@@ -253,6 +259,12 @@ export interface Options {
 	tshost: string;
 	/** A new Tailscale auth key typed in Settings ("": keep the saved one, if any). Not a setting: Reboot saves it in localStorage (tailscale.ts), never in the URL. */
 	tsauthkey: string;
+	/**
+	 * The Tailscale exit node ("": none): a peer's MagicDNS name, host name or 100.x address. Not a
+	 * setting: kept in localStorage per login server (tailscale.ts), applied at once to a node of this
+	 * load's server, else saved by Reboot for the server chosen.
+	 */
+	tsexit: string;
 }
 
 type Listener = () => void;

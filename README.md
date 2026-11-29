@@ -295,7 +295,8 @@ well behind native.
   DNS (its Wisp server carries none), no inbound network connections
   ([`vm.connect()`, `vm.fetch()`](#talk-over-vsock) and `--forward` reach
   guest servers over vsock instead), except with tailnet peers when the
-  network spec has `tailscale` (`--tailscale-authkey`).
+  network spec has `tailscale` (`--tailscale-authkey`), and through its
+  exit node when one is chosen (`exitNode`, `--tailscale-exit-node`).
 - Over `wispBackend()`, a guest's half-close (`shutdown(SHUT_WR)`) does
   not reach the server, so a client that waits for the server to see
   end of file before it answers hangs (`echo hi | nc HOST PORT` against
@@ -367,6 +368,50 @@ method its UDP), so you can write your own backend. Wisp carries no DNS and
 no half-close ([Known limits](#-known-limits)); `wispBackend(servers, {
 lookup })` takes a resolver of your own, such as DNS over HTTPS, for real
 addresses.
+
+### Join a tailnet
+
+```js
+let state = load();                                     // the node's keys from an earlier run, if any
+const vm = await createKernel({
+  net: {
+    kind: "net",
+    backend: { kind: "direct" },                        // or { kind: "wisp", servers: "wss://wisp.example/" }
+    tailscale: { authKey: "tskey-auth-...", state, hostname: "box", exitNode: "my-server" },
+  },
+  onTailscale(e) {
+    if (e.type === "state") save(e.state);              // keep it secret: it is the node's identity
+    if (e.type === "authurl") console.log("log in at", e.url);   // no auth key: interactive login
+    if (e.type === "status") console.log(e.status.state, e.status.addresses);
+  },
+});
+vm.tailscale.setExitNode(null);                         // back to the backend; a name picks another
+```
+
+With `tailscale` in the network spec the guest joins your
+[Tailscale](https://tailscale.com) network (or a
+[headscale](https://github.com/juanfont/headscale) one: `controlURL`) from
+Node or a browser. The client is JavaScript inside the SDK, loaded only
+when the option is used: it speaks to the coordination server over a
+WebSocket and carries WireGuard over Tailscale's DERP relays, so it needs
+no UDP and no helper on the host, and every packet is relayed. The guest
+gets its 100.x address on a `tailscale0` interface, reaches the tailnet's
+devices by address or MagicDNS name, and they reach servers in the guest.
+Everything else keeps going through `backend`.
+
+`exitNode` (a device's name or 100.x address) sends all the guest's other
+IPv4 traffic and its DNS through that device instead of the backend. The
+device has to advertise itself as an exit node, be approved, and the
+tailnet's policy has to let this node use it; `status.exitNodes` lists
+the devices that qualify and `status.exitNode` says whether the chosen
+one is usable. While it is not (offline, not found, not approved) that
+traffic is refused, never sent through the backend. `acceptRoutes` adds
+the peers' subnet routes. There is no IPv6 and the tunnel's MTU is 1280.
+
+From the terminal, `npx unkernel --tailscale-authkey KEY
+--tailscale-state ts.json --tailscale-exit-node my-server` does the same
+(`--help` lists the `--tailscale-*` options); on the page it is in
+Settings, Network, Tailscale.
 
 ### Add disks
 

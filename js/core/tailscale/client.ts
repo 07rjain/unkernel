@@ -58,19 +58,35 @@
 // rewriting. It is set up again when the address or routes change or the
 // guest's DHCP starts over (guestReset), and removed by close().
 //
+// Exit node (exitNode, setExitNode()): a peer chosen here (nothing is
+// told to control) by its MagicDNS name, short or full, its host name or
+// its 100.x address, which qualifies if its AllowedIPs hold 0.0.0.0/0. While
+// one is chosen every IPv4 destination outside `reserved` is claimed;
+// while the peer is in the netmap, online (or not known not to be) and
+// offers the route, 0.0.0.0/0 is its route (the lowest priority one) and
+// WireGuard takes any source from it; otherwise those destinations have no
+// route, so the guest gets ICMP host unreachable and nothing goes to the
+// backend (fail closed). Names that MagicDNS does not answer are then
+// resolved through the tunnel (exitDNS: the netmap's plain IPv4 resolvers,
+// else 1.1.1.1 and 8.8.8.8; NetStack forwards the guest's queries). The
+// guest's routes get 0.0.0.0/1 and 128.0.0.0/1 from the tailnet address,
+// which leave its own default route alone and go with the address. close()
+// ends the claim: a stopped or logged-out node routes nothing beyond the
+// tailnet range.
+//
 // IPv4 only is routed (the guest kernel has no IPv6): IPv6 addresses (and
 // routes) of the netmap are kept for WireGuard's source checks, but IPv6
-// packets are not sent and are dropped when they arrive. Exit nodes
-// (0.0.0.0/0, ::/0) are not used.
+// packets are not sent and are dropped when they arrive; ::/0 is never
+// taken.
 
 import { ControlClient, DEFAULT_CONTROL_URL, type ControlState, type ControlStatus, type DERPMap, type DERPNode, type DERPRegion, type MapResponse, type NetMap, type TailNode } from "./control.ts";
 import { DerpClient, type DerpState, type DerpWebSocketConstructor } from "./derp.ts";
 import { DiscoKey, derpMagicAddr, discoSender, looksLikeDisco } from "./disco.ts";
 import { PacketFilter, parseIp4, parseRange4 } from "./filter.ts";
-import { DEFAULT_RESERVED, PeerTable, hex, type PeerEntry, type Route4 } from "./peers.ts";
+import { DEFAULT_RESERVED, PeerTable, findExitNode, hex, offersExit, type PeerEntry, type Route4 } from "./peers.ts";
 import { WgDevice } from "./wireguard.ts";
 import { GuestAddress, type GuestExec, type TailscaleGuestStatus } from "./guest.ts";
-import type { NetTunnel } from "../net.ts";
+import type { NetTunnel, NetTunnelResolver } from "../net.ts";
 import { resolveTunnelName, type NetTunnelConfig } from "../net-tunnel.ts";
 import type { TailscaleSpec } from "../devices.ts";
 
@@ -93,6 +109,8 @@ const PROTO_ICMP = 1, PROTO_TSMP = 99;
 const PONGS_PER_SECOND = 8;
 /** MagicDNS's domain on Tailscale's own control: before the first netmap, names under it wait for it. */
 const TS_NET = "ts.net";
+/** DNS servers for names beyond MagicDNS through an exit node whose netmap names no plain IPv4 resolver. */
+export const EXIT_FALLBACK_RESOLVERS = ["1.1.1.1", "8.8.8.8"];
 
 export interface TailscaleClientOptions {
 	/** Coordination server, default https://controlplane.tailscale.com (headscale: its server_url). */
@@ -116,6 +134,14 @@ export interface TailscaleClientOptions {
 	 * sources.
 	 */
 	acceptRoutes?: boolean;
+	/**
+	 * The exit node: a peer (its MagicDNS name, short or full, its host
+	 * name, or its 100.x address) that takes all IPv4 traffic beyond the
+	 * tailnet, if it offers 0.0.0.0/0. Chosen here only (control is not
+	 * told); setExitNode() changes it. While it is not usable that traffic
+	 * is refused, never sent elsewhere.
+	 */
+	exitNode?: string;
 	/** IPv4 ranges never routed to a peer nor taken as a source from one (default DEFAULT_RESERVED: the local stack's own ranges, loopback, multicast, ...). */
 	reserved?: string[];
 	/** Answer ICMP echo requests to this node here, default: while onPacket is null. */
@@ -152,6 +178,34 @@ export interface TailscalePeerStatus {
 	lastHandshake: number;
 	txBytes: number;
 	rxBytes: number;
+	/** What control lists for it beyond its own addresses (its AllowedIPs: subnet routes, 0.0.0.0/0 and ::/0 of an exit node), routed or not. */
+	routes: string[];
+	/** It offers itself as an exit node (TailscaleStatus.exitNodes has it unless it is expired). */
+	exitNode: boolean;
+}
+
+/** A peer that offers itself as an exit node (TailscaleStatus.exitNodes). */
+export interface TailscaleExitNodeStatus {
+	id: number;
+	/** MagicDNS name, without the trailing dot. */
+	name: string;
+	/** Its host name (Hostinfo), "" if none. */
+	hostname: string;
+	/** Its tailnet IPv4 address, "" if none. */
+	address: string;
+	online: boolean | null;
+}
+
+/** The chosen exit node (TailscaleStatus.exitNode). */
+export interface TailscaleExitStatus {
+	/** The choice as given (TailscaleClientOptions.exitNode, setExitNode()). */
+	selected: string;
+	/** The peer it names, while the netmap has one (it may not offer the route). */
+	peer?: TailscaleExitNodeStatus;
+	/** IPv4 beyond the tailnet goes through it now; while false that traffic is refused (ICMP host unreachable, DNS SERVFAIL). */
+	usable: boolean;
+	/** Why it is not usable: "not connected" (no netmap yet, or stopped), "not found", "not an exit node" (0.0.0.0/0 not advertised or not approved), "offline", "expired". */
+	reason?: string;
 }
 
 export interface TailscaleRegionStatus {
@@ -203,6 +257,10 @@ export interface TailscaleStatus {
 	health?: string[];
 	/** The tailnet address in the guest: "address" (on tailscale0, packets unrewritten) or "rewrite" (NetStack maps 10.0.2.15). */
 	guest: TailscaleGuestStatus;
+	/** The peers that offer themselves as exit nodes, by name. */
+	exitNodes: TailscaleExitNodeStatus[];
+	/** The chosen exit node, null when none. */
+	exitNode: TailscaleExitStatus | null;
 }
 
 /** What createKernel's `onTailscale` gets from the node of a `net.tailscale` spec. */
@@ -282,6 +340,8 @@ export class TailscaleClient implements NetTunnel {
 	#closed = false;
 	#offs: (() => void)[] = [];
 	#guest: GuestAddress | null = null;
+	/** The exit node as chosen (trimmed), null for none. */
+	#exitChoice: string | null = null;
 	readonly stats: TailscaleStats = {
 		txPackets: 0, txBytes: 0, rxPackets: 0, rxBytes: 0, filtered: 0, noRoute: 0, ipv6Dropped: 0,
 		derpDropped: 0, discoPongs: 0, tsmpPongs: 0, echoReplies: 0,
@@ -292,6 +352,7 @@ export class TailscaleClient implements NetTunnel {
 		this.#log = opts.log ?? (() => {});
 		this.onPacket = opts.onPacket ?? null;
 		this.#table = new PeerTable({ acceptRoutes: opts.acceptRoutes, reserved: opts.reserved ?? DEFAULT_RESERVED });
+		this.#exitChoice = opts.exitNode?.trim() || null;
 		this.controlURL = (opts.controlURL ?? DEFAULT_CONTROL_URL).replace(/\/+$/, "");
 		this.#control = new ControlClient({
 			controlURL: this.controlURL,
@@ -402,10 +463,68 @@ export class TailscaleClient implements NetTunnel {
 		return wg.sendPacket(ip);
 	}
 
-	/** NetTunnel: whether an IPv4 destination (as a number) goes into the tunnel (the tailnet range or a peer's route). */
+	/** NetTunnel: whether an IPv4 destination (as a number) goes into the tunnel (the tailnet range, a peer's route, or with an exit node chosen any). */
 	routesIPv4(dst: number): boolean {
 		if (this.#table.reserved(dst)) return false;
-		return this.#claims.some((r) => dst >= r.lo && dst <= r.hi) || this.#lookup(dst) !== null;
+		return this.#exiting() || this.#claims.some((r) => dst >= r.lo && dst <= r.hi) || this.#lookup(dst) !== null;
+	}
+
+	/**
+	 * Chooses the exit node (see TailscaleClientOptions.exitNode), or none
+	 * with null or "": from now on, and for every netmap. Flows that were
+	 * open go nowhere after a change (their packets take the new path).
+	 */
+	setExitNode(choice: string | null): void {
+		const c = choice?.trim() || null;
+		if (c === this.#exitChoice) return;
+		this.#exitChoice = c;
+		this.#log(`[tailscale] exit node: ${c ?? "none"}`);
+		if (this.#netmap && this.#wg && !this.#closed) this.#syncPeers(this.#netmap);
+		this.#updateGuest();
+		this.#changed();
+	}
+
+	/** The exit node as chosen (trimmed), null for none. */
+	get exitNode(): string | null {
+		return this.#exitChoice;
+	}
+
+	/**
+	 * NetTunnel: with an exit node chosen, the DNS servers for names beyond
+	 * MagicDNS, reached through the tunnel ([] while it is not usable); null
+	 * without one.
+	 */
+	get exitDNS(): NetTunnelResolver[] | null {
+		if (!this.#exiting()) return null;
+		if (!this.#exitUsable()) return [];
+		const own: NetTunnelResolver[] = [];
+		for (const r of this.#netmap?.dns?.Resolvers ?? []) {
+			// A plain IPv4 address (tailcfg also allows ip:port); DoH and other forms are left out.
+			const m = /^(\d{1,3}(?:\.\d{1,3}){3})(?::(\d{1,5}))?$/.exec(r.Addr ?? "");
+			const ip = m ? parseIp4(m[1]!) : null;
+			const port = m?.[2] ? Number(m[2]) : 53;
+			if (ip !== null && port > 0 && port < 65536 && !this.#table.reserved(ip) && !own.some((x) => x.ip === ip && x.port === port)) own.push({ ip, port });
+		}
+		return own.length ? own : EXIT_FALLBACK_RESOLVERS.map((a) => ({ ip: parseIp4(a)!, port: 53 }));
+	}
+
+	/** An exit node is chosen and the node is not closed: everything beyond `reserved` is claimed. */
+	#exiting(): boolean {
+		return this.#exitChoice !== null && !this.#closed;
+	}
+
+	/** The exit node's route is in the table (the chosen peer, in the netmap, online and offering it). */
+	#exitUsable(): boolean {
+		return this.#exiting() && !!this.#wg && this.#table.routes.some((r) => r.bits === 0);
+	}
+
+	/** The chosen peer as the netmap has it, and whether it may route: the node ID for the peer table, or why not. */
+	#exitPeer(nm: NetMap | null): { node?: TailNode; id: number | null; reason?: string } {
+		if (this.#exitChoice === null) return { id: null };
+		if (!nm || this.#closed) return { id: null, reason: "not connected" };
+		const node = findExitNode(nm.peers, this.#exitChoice);
+		const reason = !node ? "not found" : !offersExit(node) ? "not an exit node" : node.Expired ? "expired" : node.Online === false ? "offline" : undefined;
+		return { node, id: node && !reason ? node.ID : null, reason };
 	}
 
 	/** The peer and prefix that route an IPv4 address, or undefined. */
@@ -459,7 +578,9 @@ export class TailscaleClient implements NetTunnel {
 	#updateGuest(): void {
 		const g = this.#guest;
 		if (!g) return;
-		g.set(this.#ipv4 && !this.#closed ? { ipv4: ip4str(this.#ipv4), routes: this.tunnelConfig().claims } : null);
+		// 0.0.0.0/0 (an exit node) as two halves: they win over the guest's own default route and go with the address.
+		const routes = this.tunnelConfig().claims.flatMap((r) => r === "0.0.0.0/0" ? ["0.0.0.0/1", "128.0.0.0/1"] : [r]);
+		g.set(this.#ipv4 && !this.#closed ? { ipv4: ip4str(this.#ipv4), routes } : null);
 	}
 
 	/** What a NetStack elsewhere (a kernel worker) needs to act as this tunnel (RemoteTunnel in net-tunnel.ts). */
@@ -472,13 +593,14 @@ export class TailscaleClient implements NetTunnel {
 		const routes = this.#table.routes;
 		return {
 			ipv4: this.#ipv4 ? ip4str(this.#ipv4) : "",
-			claims: [TAILNET_RANGE, ...routes.filter((r) => !this.#claims.some((c) => r.lo >= c.lo && r.hi <= c.hi)).map(fmtRange)],
+			claims: [TAILNET_RANGE, ...routes.filter((r) => r.bits > 0 && !this.#claims.some((c) => r.lo >= c.lo && r.hi <= c.hi)).map(fmtRange), ...(this.#exiting() ? ["0.0.0.0/0"] : [])],
 			routes: routes.map(fmtRange),
 			names,
 			suffixes: [...this.#suffixes],
 			known: !!this.#netmap && !this.#closed,
 			guest: this.guestAddress ? ip4str(this.guestAddress) : "",
 			mtu: TAILSCALE_MTU,
+			exitDNS: this.exitDNS,
 		};
 	}
 
@@ -496,11 +618,19 @@ export class TailscaleClient implements NetTunnel {
 				return {
 					id: p.node.ID, name: nodeName(p.node), addresses: p.node.Addresses.map(stripLen), online: p.node.Online ?? null,
 					homeDERP: p.node.HomeDERP, lastHandshake: w?.lastHandshake ?? 0, txBytes: w?.txBytes ?? 0, rxBytes: w?.rxBytes ?? 0,
+					routes: p.node.AllowedIPs.filter((a) => !p.node.Addresses.includes(a)), exitNode: offersExit(p.node),
 				};
 			}),
 			stats: { ...this.stats, filtered: this.stats.filtered + this.#filter.stats.dropped },
 			guest: this.#guest?.status() ?? { mode: "rewrite", enabled: false, busy: false },
+			exitNodes: this.#closed ? [] : (this.#netmap?.peers ?? []).filter((n) => offersExit(n) && !n.Expired).map(exitNodeStatus).sort((a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : a.id - b.id),
+			exitNode: null,
 		};
+		if (this.#exitChoice !== null) {
+			const p = this.#exitPeer(this.#netmap);
+			const usable = this.#exitUsable();
+			s.exitNode = { selected: this.#exitChoice, usable, ...(p.node ? { peer: exitNodeStatus(p.node) } : {}), ...(usable ? {} : { reason: p.reason ?? "not connected" }) };
+		}
 		if (this.#authURL && (this.#state === "needs-login" || this.#state === "starting")) s.authURL = this.#authURL;
 		if (this.#error) s.error = this.#error;
 		if (this.#filter.stats.lastDrop) s.lastFiltered = this.#filter.stats.lastDrop;
@@ -595,8 +725,16 @@ export class TailscaleClient implements NetTunnel {
 	}
 
 	#syncPeers(nm: NetMap): void {
+		const exit = this.#exitPeer(nm);
+		this.#table.exitNode = exit.id;
 		this.#table.sync(nm.peers, this.#wg!, this.#log);
+		const usable = this.#exitUsable();
+		if (this.#exitChoice !== null && usable !== this.#exitWasUsable) this.#log(`[tailscale] exit node ${this.#exitChoice}: ${usable ? "in use" : `not usable (${exit.reason ?? "not connected"})`}`);
+		this.#exitWasUsable = usable;
 	}
+
+	/** Whether the exit node was usable after the last sync (its changes are logged). */
+	#exitWasUsable = false;
 
 	#buildNames(nm: NetMap): void {
 		const names = new Map<string, string[]>();
@@ -957,6 +1095,10 @@ function fmtRange(r: { lo: number; hi: number }): string {
 
 function nodeName(n: TailNode): string {
 	return (n.Name ?? "").replace(/\.$/, "") || n.ComputedName || n.Hostinfo?.Hostname || String(n.ID);
+}
+
+function exitNodeStatus(n: TailNode): TailscaleExitNodeStatus {
+	return { id: n.ID, name: nodeName(n), hostname: n.Hostinfo?.Hostname ?? "", address: n.Addresses.map(stripLen).find((a) => !a.includes(":")) ?? "", online: n.Online ?? null };
 }
 
 function checksum(b: Uint8Array, off: number, len: number): number {
