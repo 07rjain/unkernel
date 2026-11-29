@@ -1153,16 +1153,17 @@ export class WorkerKernel implements KernelHandle {
 	}
 
 	/**
-	 * Stop disk `index` (a CowDisk with a store) saving: the worker detaches
-	 * it, waits for the save in flight and closes its store, so this thread
-	 * may then replace or clear the store (the guest's later writes stay in
-	 * the worker's memory). Rejects if the kernel has exited.
+	 * Stop disk `index` (a CowDisk with a store, or an OpfsDisk) saving: the
+	 * worker detaches it, waits for the save in flight and closes its store,
+	 * so this thread may then replace or clear the store (the guest's later
+	 * writes stay in the worker's memory; on an OpfsDisk they fail). Rejects
+	 * if the kernel has exited.
 	 */
 	async detachDisk(index: number): Promise<void> {
 		await this.#diskOp(index, "detach");
 	}
 
-	/** Disk `index`'s current content as a kwsparse image in parts (CowDisk.exportParts(); gzipBlob() compresses them). */
+	/** Disk `index`'s current content as a kwsparse image in parts (CowDisk or OpfsDisk exportParts(); gzipBlob() compresses them). */
 	exportDisk(index: number): Promise<{ size: number; blocks: number; parts: BlobPart[] }> {
 		return this.#diskOp(index, "export") as Promise<{ size: number; blocks: number; parts: BlobPart[] }>;
 	}

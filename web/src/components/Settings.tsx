@@ -7,8 +7,8 @@
 //   kernel command line;
 // - Distro: the image, safe mode;
 // - Storage (the old Guest tab's name opens it): the data disk option, its
-//   state, the safe-mode note and its actions (Export, Import, Reset, Safe
-//   mode);
+//   size, its state with the site's storage quota (StorageQuota.tsx), the
+//   safe-mode note and its actions (Export, Import, Reset, Safe mode);
 // - Network: Wisp, Tailscale (TailscaleSettings.tsx: set up, or the node's
 //   status, its exit node, the login server and keys; tailscale.ts), and the
 //   preview of the guest's web servers;
@@ -144,15 +144,13 @@ function Network() {
 
 function DataDisk() {
 	const ui = KW.ui!;
-	const status = useStore((s) => s.dataStatus);
 	const safeNote = useStore((s) => s.safeNote);
 	const file = useRef<HTMLInputElement>(null);
 	const safe = KW.config.root === "initramfs";
 	return (
 		<>
-			<p id="data-status" className="text-muted">{status}</p>
-			<p id="data-safe-note" hidden={!safeNote} className="mt-2 border-l-2 border-warn pl-3 text-fg">{safeNote}</p>
-			<div className="mt-3 flex flex-wrap gap-2">
+			<p id="data-safe-note" hidden={!safeNote} className="mb-3 border-l-2 border-warn pl-3 text-fg">{safeNote}</p>
+			<div className="flex flex-wrap gap-2">
 				<button id="data-export" type="button" className="btn btn-sm" title="Download /data as a .kwsparse.gz file" onClick={() => ui.dataExport()}>Export</button>
 				<button id="data-import" type="button" className="btn btn-sm" title="Replace /data with an exported file"
 					onClick={async () => { if (await ui.dataImport() && file.current) { file.current.value = ""; file.current.click(); } }}>Import…</button>

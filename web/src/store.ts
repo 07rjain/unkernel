@@ -63,7 +63,7 @@ export interface WaylandState {
  * confirm only after a moment, so a key or a click meant for the terminal does not confirm it.
  * `icon`: the mark over the title, plain or with a badge (default: caution for `danger`, else plain).
  */
-export interface Ask { title: string; msg: string; ok: string; cancel?: string; danger?: boolean; url?: string; untrusted?: boolean; icon?: "mark" | "caution" | "error"; id: number }
+export interface Ask { title: string; msg: string; ok: string; cancel?: string; danger?: boolean; /** Only its two buttons answer: no Esc, y, n or Enter elsewhere. */ required?: boolean; url?: string; untrusted?: boolean; icon?: "mark" | "caution" | "error"; id: number }
 
 /**
  * The boot's progress (ui.ts drives it): what the top bar's boot indicator
@@ -146,9 +146,20 @@ export interface UiState {
 	fatal: { title: string; msg: string; hint: string } | null;
 	/** The toast (ui.toast()); `action`: its one button's label. */
 	toast: { msg: string; id: number; action?: string } | null;
+	/** The data disk's state in a few words (Settings, Storage: #data-status): where it is kept, or why it is not saved. */
 	dataStatus: string;
+	/** The state's details (its title: the store's name, what it holds), and its tone: warn (not saved), err (saves fail). */
+	dataDetail: { detail?: string; tone?: "warn" | "err" };
 	/** The data disk's blocks in use (non-zero, written at some point) and its size, in bytes; null: none. */
 	disk: { used: number; size: number; saved: boolean } | null;
+	/** The data disk is open in another tab and this tab runs without it (boot.ts claimDisk()): its Disk size is set there. */
+	diskElsewhere: boolean;
+	/**
+	 * This tab gave way to the one that has the data disk and the browser did
+	 * not close it: the card over the desktop (Overlays.tsx OtherTabCard), with
+	 * a note under its message ("" for none); null: no card.
+	 */
+	otherTab: string | null;
 	/** The safe-mode explanation in the Data disk section, or null. */
 	safeNote: string | null;
 	/**
@@ -236,7 +247,7 @@ export interface Options {
 	cam: "on" | "off";
 	append: string;
 	data: "on" | "off";
-	/** The data disk's size in GiB (?datasize=; config.ts DATA_SIZES). */
+	/** The data disk's size in GiB (?datasize=; config.ts dataSizeCap()). */
 	datasize: string;
 	root: "overlay" | "safe";
 	worker: "on" | "off";

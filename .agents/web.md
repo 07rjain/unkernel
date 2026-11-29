@@ -407,7 +407,14 @@ deploying the page needs no kernel toolchain.
   off; `?worker=0` / `?worker=1` pick; implied by several CPUs) boots through the SDK's worker mode (js.md):
   the page compiles the kernel and passes the `WebAssembly.Module`; disks
   and the network are specs built in the worker. The data disk in worker
-  mode follows data-disk.md (Persistence in the browser). `KW.kernel` and
+  mode follows data-disk.md (Persistence in the browser): in OPFS by
+  default where OPFS works (`?datastore=idb|opfs` for one load, config.ts
+  `datastoreFor()`), with the migration prompt for a saved IndexedDB disk
+  before the boot, one way (a required question: Migrate, with its
+  progress on the boot line and in toasts, or Start fresh; then the
+  IndexedDB blocks are removed in the background, the fenced meta kept),
+  and no data disk in a tab that starts without it (the next item); the jobs outside the kernel worker (a
+  migration, an import, the removal) run in `data-worker.ts`. `KW.kernel` and
   `globalThis.kernel` stay unset, so the browser tests (whose
   `page.type()` uses `kernel.sendInput()`) run inline only: lib.mjs
   `goto()` adds `?worker=0&cpus=1` unless the URL has them. A default
@@ -415,6 +422,21 @@ deploying the page needs no kernel toolchain.
   no report within 20 s) reloads once on the page's thread
   (`bootUpOnce(..., inline)`, sessionStorage `kw-inline-once`); every
   other way an asked worker can fail ends in `ui.fail`.
+- The data disk open in another tab (boot.ts claimDisk(), first in the
+  boot; data-disk.md, Persistence in the browser): a required question
+  (`#confirm`: "Open in another tab", Start without the disk or Close this
+  tab; only its buttons answer). Without the disk the tab boots with no
+  `/data` in either mode, and Settings' Storage says "No data disk: open in
+  another tab" in amber, with Disk size disabled. Close this tab calls
+  `window.close()`; where the browser refuses, `#other-tab-card`
+  (Overlays.tsx OtherTabCard, over the desktop like the Resume card) says
+  the system runs in the other tab and has Try again (`#other-tab-retry`),
+  and nothing boots behind it. The question and the card go, and the boot
+  goes on with the disk, once the other tab let go of it (Web Locks only).
+  No question with `?data=0` or in the tab that has the disk (a reload or
+  Reboot there takes it back). The browser tests open a second tab only in
+  `data.mjs`, which answers Start without the disk; `lib.mjs` `waitFor()`
+  names an open dialog when it times out.
 - Serial ports (`serial.ts`, described at its top; js.md, Serial ports):
   every boot offers the guest `/dev/ttyACM0..3` (`serial: true`, nothing
   until a program opens one; not one of the session's devices, since a
@@ -896,7 +918,10 @@ deploying the page needs no kernel toolchain.
   the page's life through a portal, into the window's body while it is
   open and the hidden `#apps-parked` while not, so their ids (`#opt-*`,
   `#data-status`, `#copy-area`, `#reboot`...) are always in the document.
-  Settings: Machine, Distro, Storage (the data disk and its actions),
+  Settings: Machine, Distro, Storage (the data disk, its size in whole GiB
+  up to what the site's storage can hold, one block with the disk's state
+  and the site's storage quota as a bar with the disk's share, the size and
+  why the size is limited (StorageQuota.tsx), and the disk's actions),
   Network (Wisp, the preview), Display and sound (the microphone, the camera, the serial ports,
   Bluetooth and the font size),
   Desktop (DesktopSettings.tsx), Session, Keyboard, About; its footer

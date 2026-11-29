@@ -170,7 +170,7 @@ export function createUi(cfg: Config) {
 		boot: { label: "Starting", detail: "", progress: 0, resuming: resumeAskedFor(peekResumeRequest()) && !cfg.verbose, blank: true, done: false },
 		checks: [], errors: [], fatal: null,
 		toast: null,
-		dataStatus: "Not attached yet.", disk: null,
+		dataStatus: "Not attached yet.", dataDetail: {}, disk: null, diskElsewhere: false, otherTab: null,
 		safeNote: cfg.root === "initramfs" && cfg.distro
 			? `Safe mode: the root is the plain ${imageName} (kw.root=initramfs, until you leave safe mode); /data is mounted as usual and your root changes stay in ${upperDir}. kw-overlay status explains, sudo kw-overlay discard starts over from the image.`
 			: null,
@@ -277,6 +277,7 @@ export function createUi(cfg: Config) {
 	let askId = 0;
 	const asks: Array<{ q: Ask; resolve: (ok: boolean) => void }> = [];
 	let toastRun: (() => void) | null = null;
+	let otherTabRetry: (() => void) | null = null;
 
 	const ui = {
 		state: (): State => $.get().state,
@@ -411,13 +412,16 @@ export function createUi(cfg: Config) {
 		 * Ask in the confirm dialog (components/Overlays.tsx Confirm, an Alert on a
 		 * modal <dialog>: Dialog.tsx) instead of confirm(): true for OK. One at a
 		 * time: a question asked while another is open waits for it (first in,
-		 * first shown).
+		 * first shown). `signal` takes the question back (it then resolves false).
 		 */
-		ask(q: Omit<Ask, "id">): Promise<boolean> {
+		ask(q: Omit<Ask, "id">, { signal }: { signal?: AbortSignal } = {}): Promise<boolean> {
 			if (document.pointerLockElement) document.exitPointerLock(); // the pointer must reach the buttons
+			if (signal?.aborted) return Promise.resolve(false);
 			return new Promise((resolve) => {
-				asks.push({ q: { ...q, id: ++askId }, resolve });
+				const id = ++askId;
+				asks.push({ q: { ...q, id }, resolve });
 				if (asks.length === 1) $.set({ ask: asks[0]!.q });
+				signal?.addEventListener("abort", () => ui.answer(false, id), { once: true });
 			});
 		},
 		/**
@@ -465,8 +469,20 @@ export function createUi(cfg: Config) {
 			run?.();
 		},
 
-		/** The Data disk section's status line (boot.ts). */
-		dataStatus(text: string) { $.set({ dataStatus: text }); },
+		/** The Storage section's status line of the data disk, with its details and tone (boot.ts). */
+		dataStatus(text: string, detail: { detail?: string; tone?: "warn" | "err" } = {}) {
+			const d = $.get().dataDetail;
+			if ($.get().dataStatus !== text || d.detail !== detail.detail || d.tone !== detail.tone) $.set({ dataStatus: text, dataDetail: detail });
+		},
+		/** boot.ts: this tab runs without the data disk, which another tab has (Settings' Disk size is that tab's). */
+		setDiskElsewhere() { $.set({ diskElsewhere: true }); },
+		/** boot.ts claimDisk(): the card for a tab that gave way to the other one, with `note`; Try again runs `retry`. null hides it. */
+		otherTab(note: string | null, retry?: () => void) {
+			otherTabRetry = note === null ? null : retry ?? null;
+			if ($.get().otherTab !== note) $.set({ otherTab: note });
+		},
+		/** The card's Try again. */
+		otherTabRetry() { otherTabRetry?.(); },
 		/** The data disk's usage, for the top bar's disk meter and System (boot.ts, every 5 s). */
 		diskUsage(used: number, size: number, saved: boolean) {
 			const d = $.get().disk;

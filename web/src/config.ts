@@ -53,21 +53,32 @@
 //                                      during boot the newest one shows on the transient line)
 //   ?data=0                            no data disk. By default (when IndexedDB exists) the data
 //                                      disk, an ext4 fs labelled kwdata, is attached as /dev/wda
-//                                      and kept in IndexedDB (data.ts); the guest's root is an
+//                                      and kept in OPFS in worker mode, else in IndexedDB
+//                                      (?datastore=; data.ts); the guest's root is an
 //                                      overlay whose changes live on it. Its template is the
 //                                      kernel bundle's section unkernel.datadisk. One tab at a
-//                                      time: another tab gets an unsaved in-memory copy.
+//                                      time: another tab gets an unsaved in-memory copy (IndexedDB)
+//                                      or no data disk (OPFS).
 //                                      KW.exportData(), KW.importData(file), KW.resetData() (also
 //                                      buttons in Settings). Hiding or leaving the page and
 //                                      Reboot ask the guest to sync first (KW.sync(), the SDK's
 //                                      sync()).
+//   ?datastore=idb|opfs                this load only: where the data disk is kept. Default: opfs
+//                                      (the SDK's OpfsDisk, extent files in the origin private
+//                                      file system, written by the kernel worker with synchronous
+//                                      handles) in worker mode where OPFS works (a secure context,
+//                                      navigator.storage.getDirectory), else idb (IndexedDB, the
+//                                      only store on the page's thread, ?worker=0, and on plain
+//                                      http). A saved IndexedDB disk is offered for migration
+//                                      once (boot.ts, Data disk migration).
 //   ?datasize=<GiB>                    the data disk's size, 4 (the default, the template's) to
 //                                      1024: a new disk is made this large, a saved one grows to
 //                                      it at the next boot without a suspended session to resume
 //                                      (it never shrinks), and the guest's /init grows /data to
-//                                      fill it. Space in IndexedDB is used only as /data fills;
-//                                      the size is clamped to the browser's quota for the page
-//                                      (Settings, Storage: Disk size; DATA_SIZES, dataSizeCap()).
+//                                      fill it. The browser's storage is used only as /data fills;
+//                                      the size is clamped to what the disk can fill: the browser's
+//                                      quota for the page less the site's other data (Settings,
+//                                      Storage: Disk size, any whole GiB up to that; dataSizeCap()).
 //   ?display=0                         no display. By default the guest gets /dev/fb0 (kwfb,
 //                                      640x480), and a canvas over the terminal shows it while a
 //                                      program has it open (try `glimmer`). Nothing is
@@ -208,7 +219,7 @@
 //                                      off or automation drives the browser (navigator.webdriver,
 //                                      off by default there); read in autohide.ts
 //   ?simulate=nojspi,oom,lowmem        URL only: fake a failure (for tests)
-import { DEFAULT_MEMORY_FALLBACK_MIB, autoMemoryMiB, glUrl, kernelSmpUrl, kernelUrl, vkShaderUrl, webCpuBlocker } from "./sdk.ts";
+import { DEFAULT_MEMORY_FALLBACK_MIB, autoMemoryMiB, glUrl, kernelSmpUrl, kernelUrl, opfsBlocker, vkShaderUrl, webCpuBlocker } from "./sdk.ts";
 import { distros as DISTROS } from "virtual:unkernel-kernel";
 import { autoSuspendDefault, parseAutoSuspend } from "./autosuspend.ts";
 
@@ -249,18 +260,24 @@ export const DEFAULT_ROUTES: Readonly<Record<string, string>> = Object.freeze({
 /** The project's source, linked from About and the boot notes. */
 export const REPO = "https://github.com/pithings/unkernel";
 
-/** The data disk sizes Settings offers, in GiB; the first is the default (the template's size). */
-export const DATA_SIZES: readonly number[] = [4, 8, 16, 32, 64];
-export const DATA_SIZE_DEFAULT = DATA_SIZES[0]!;
+/** The data disk's default size in GiB (the template's), also the smallest. */
+export const DATA_SIZE_DEFAULT = 4;
+/** The largest size Settings offers where the browser reports no quota, in GiB. */
+export const DATA_SIZE_UNCAPPED = 64;
 
 /**
- * The largest data disk size in GiB for a storage quota in bytes
- * (navigator.storage.estimate(); undefined: none known): the quota rounded
- * down, but at least the default and the saved disk's size (`have`, GiB),
- * since a disk never shrinks.
+ * The largest data disk size in GiB the site's storage can hold, from
+ * navigator.storage.estimate() (`est`; undefined, or no quota: none known,
+ * Infinity) and the bytes the data disk itself keeps there (`stored`, part
+ * of `usage`; 0 where unknown): the quota less the site's other data
+ * (usage - stored), rounded down to whole GiB, but at least the default and
+ * the saved disk's size (`have`, GiB), since a disk never shrinks. A larger
+ * disk would fail its writes with EIO once the quota is used up.
  */
-export function dataSizeCap(quota: number | undefined, have = 0): number {
-	return quota === undefined ? Infinity : Math.max(DATA_SIZE_DEFAULT, have, Math.floor(quota / 1073741824));
+export function dataSizeCap(est: { quota?: number; usage?: number } | undefined, stored = 0, have = 0): number {
+	if (est?.quota === undefined) return Infinity;
+	const other = Math.max(0, (est.usage ?? 0) - stored);
+	return Math.max(DATA_SIZE_DEFAULT, have, Math.floor(Math.max(0, est.quota - other) / 1073741824));
 }
 
 /** ?datasize=: whole GiB from 4 to 1024, else the default. */
@@ -368,6 +385,10 @@ export interface Config {
 	data: boolean;
 	/** The data disk's size in GiB (?datasize=; DATA_SIZE_DEFAULT): openDataDisk()'s `size`. */
 	dataSizeGiB: number;
+	/** Where this load keeps the data disk (?datastore=, datastoreFor()): OPFS in worker mode where it works, else IndexedDB. boot.ts may still fall back to IndexedDB (OPFS refused, a migration that did not fit). */
+	datastore: "idb" | "opfs";
+	/** Why this load keeps it in IndexedDB although OPFS would be the default or ?datastore=opfs asks for it, or null. */
+	datastoreWhy: string | null;
 	/** ?root=initramfs: safe mode (kw.root=initramfs) for this boot, else null. */
 	root: "initramfs" | null;
 	/** The kernel runs in a Web Worker (with the data disk, network, display, input and sound): ?worker=1, or more than one CPU. */
@@ -614,6 +635,19 @@ function takeOnce(key: string): string | null {
 	}
 }
 
+/**
+ * Where a load keeps the data disk: ?datastore=idb, else OPFS in worker mode
+ * where opfsBlocker() lets it (an OPFS disk needs the kernel worker's
+ * synchronous file handles), else IndexedDB; with why when it is not OPFS
+ * for a reason other than the URL's.
+ */
+export function datastoreFor(param: string | null, worker: boolean, blocker: string | null = opfsBlocker()): { datastore: "idb" | "opfs"; why: string | null } {
+	if (param === "idb") return { datastore: "idb", why: null };
+	if (!worker) return { datastore: "idb", why: param === "opfs" ? "OPFS needs worker mode (this load runs the kernel on the page's thread)" : null };
+	if (blocker) return { datastore: "idb", why: blocker };
+	return { datastore: "opfs", why: null };
+}
+
 const isCoarse = (): boolean => typeof matchMedia === "function" && matchMedia("(pointer: coarse)").matches;
 const isMobileUA = (): boolean => typeof navigator !== "undefined" && /Android|iPhone|iPad|Mobi/i.test(navigator.userAgent);
 /** A touch device or a mobile user agent (Config.mobile). */
@@ -699,6 +733,8 @@ export function readConfig(search: string = location.search, saved: Record<strin
 	const tsServerKey = (params.get("tsserverkey") ?? "").trim();
 	const tsHost = (params.get("tshost") ?? "").trim();
 	const tailscaleWhy = !tailscaleParam ? null : wispParam === "0" ? "the network is off" : tailscaleBlocker(tsServer, tsServerKey);
+	// The data disk's store: this load's URL only (not a setting).
+	const store = datastoreFor(url.get("datastore"), workerParam || cpus > 1);
 	return {
 		settings: Object.fromEntries(params),
 		kernelUrl: pageRef(kernelUrl),
@@ -735,6 +771,8 @@ export function readConfig(search: string = location.search, saved: Record<strin
 		cam: params.get("cam") !== "0",
 		data: params.get("data") !== "0",
 		dataSizeGiB: dataSizeParam(params.get("datasize")),
+		datastore: store.datastore,
+		datastoreWhy: store.why,
 		root,
 		worker: workerParam || cpus > 1,
 		workerParam,

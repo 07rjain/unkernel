@@ -8,8 +8,8 @@
 // A spec is a structured-cloneable object tagged with `kind`. Each kind is
 // built by a factory in a DeviceRegistry: the universal ones are below,
 // and each platform binding adds its own (js/node/devices.ts: file disks,
-// direct networking; js/web/devices.ts: the IndexedDB data disk and HTTP
-// disks with a saved overlay). js/core imports neither.
+// direct networking; js/web/devices.ts: the IndexedDB or OPFS data disk and
+// HTTP disks with a saved overlay). js/core imports neither.
 //
 // Only kinds somebody uses exist:
 //   disks  "file"  a disk image file (Node: FileDisk, or with snapshot an
@@ -19,9 +19,10 @@
 //                  under `persist`; the CLI's --disk URL, openHttpDisk()),
 //                  or with readOnly read straight from the server (a
 //                  distro image)
-//          "data"  the persistent data disk (browsers: IndexedDB, from the
-//                  kernel bundle's unkernel.datadisk template or bytes;
-//                  the page's /data, openDataDisk())
+//          "data"  the persistent data disk (browsers: IndexedDB, or with
+//                  backend "opfs" OPFS extent files in a dedicated worker;
+//                  from the kernel bundle's unkernel.datadisk template or
+//                  bytes; the page's /data, openDataDisk())
 //   net    a NetStack over a backend: "direct" (Node: host sockets, the
 //          CLI's default) or "wisp" (a Wisp server; everywhere, with
 //          `routes` answered by fetch(), net-fetch.ts), optionally with
@@ -31,6 +32,7 @@
 //          tunnel's packets to the owner, net-tunnel.ts RemoteTunnel)
 
 import { BaseDisk, CowDisk, F_RO, HttpBase, type BlockDevice, type CowDiskStats } from "./block.ts";
+import { OpfsDisk, type OpfsDiskStats } from "./opfs-disk.ts";
 import { BootError } from "./load.ts";
 import { NetStack, type NetBackend, type NetTunnel } from "./net.ts";
 import type { ControlState } from "./tailscale/control.ts";
@@ -73,13 +75,15 @@ export interface HttpDiskSpec extends SpecCommon {
 	prefetch?: number | false;
 }
 
-/** The persistent data disk (browsers: IndexedDB; see js/web/disk.ts openDataDisk()). */
+/** The persistent data disk (browsers: IndexedDB or OPFS; see js/web/disk.ts openDataDisk()). */
 export interface DataDiskSpec extends SpecCommon {
 	kind: "data";
 	/** A kwsparse image (gzipped or not), or "bundled": the kernel module's unkernel.datadisk section. */
 	template: Uint8Array | "bundled";
-	/** "persistent" (default; the caller holds the one-tab lock) or "snapshot" (memory only, e.g. another tab owns it). */
+	/** "persistent" (default; the caller holds the one-tab lock) or "snapshot" (memory only, e.g. another tab owns it; IndexedDB only). */
 	mode?: "persistent" | "snapshot";
+	/** Where it is kept: "idb" (IndexedDB, the default) or "opfs" (OPFS extent files; the kernel worker is a dedicated worker, inline it fails). */
+	backend?: "idb" | "opfs";
 	/** Store name and format version (default "kwdata", "v1"). */
 	name?: string;
 	version?: string;
@@ -307,9 +311,15 @@ export interface DiskState {
 	identity?: string;
 	/** CowDisk: why it is not the persistent disk (e.g. "in memory only, started from the template"). */
 	notice?: string;
-	/** CowDisk: saves no longer reach the store (detached before an import or reset). */
+	/** CowDisk: saves no longer reach the store (detached before an import or reset); OpfsDisk: its files are closed. */
 	detached?: boolean;
 	cow?: CowDiskStats;
+	/** Where the data disk is kept: "idb" (a CowDisk with a store) or "opfs" (an OpfsDisk). */
+	backend?: "idb" | "opfs";
+	/** OpfsDisk: extent files and the bytes they hold (what the browser charges for; known once each was opened or sized). */
+	extents?: number;
+	storedBytes?: number;
+	opfs?: OpfsDiskStats;
 }
 
 /** A snapshot of disk `d` (structured-cloneable). */
@@ -318,6 +328,19 @@ export function diskState(d: BlockDevice, index: number, kind: string): DiskStat
 		index, kind, size: d.size, readOnly: !!d.readOnly || !!((d.flags ?? 0) & F_RO),
 		persistent: !!d.persistent, flushSeq: d.flushSeq ?? 0, saving: !!d.saving,
 	};
+	if (d instanceof OpfsDisk) {
+		// overlayBlocks and storedBlocks: the bytes the files hold, in blocks (zeros inside them counted too).
+		s.storedBytes = d.storedBytes;
+		s.overlayBlocks = s.storedBlocks = Math.ceil(d.storedBytes / 4096);
+		s.extents = d.extents;
+		s.store = d.name;
+		s.seeded = d.seeded;
+		s.identity = d.identity;
+		s.detached = d.detached;
+		s.backend = "opfs";
+		if (d.notice) s.notice = d.notice;
+		s.opfs = { ...d.stats };
+	}
 	if (d instanceof CowDisk) {
 		s.overlayBlocks = d.overlayBlocks;
 		s.memBytes = d.memBytes;
@@ -327,6 +350,7 @@ export function diskState(d: BlockDevice, index: number, kind: string): DiskStat
 			s.seeded = d.seeded;
 			s.identity = d.identity;
 			s.detached = !d.persistent;
+			s.backend = "idb";
 		}
 		if (d.notice) s.notice = d.notice;
 		s.cow = { ...d.stats };

@@ -31,6 +31,7 @@ import { diskState, type DeviceRegistry, type DiskState } from "./devices.ts";
 import { createKernelOn, type InstanceStats, type KernelInstance, type Platform } from "./instance.ts";
 import type { ExitResult, Kernel } from "./kernel.ts";
 import { CowDisk, type BlockDevice } from "./block.ts";
+import { OpfsDisk } from "./opfs-disk.ts";
 import { BootError } from "./load.ts";
 import { RemoteTunnel } from "./net-tunnel.ts";
 import type { DisplayMode, DisplaySize } from "./display.ts";
@@ -557,7 +558,13 @@ export function serveKernel(port: WorkerPort, options: ServeKernelOptions = {}):
 
 	const diskOp = async (index: number, op: "detach" | "export"): Promise<unknown> => {
 		const d = byIndex.get(index);
-		if (!(d instanceof CowDisk)) throw new Error(`disk ${index} is ${d ? "not a CowDisk" : "not attached"}`);
+		if (d instanceof OpfsDisk) {
+			// Detach: the requests in flight finish, the files are flushed and closed (the lock too).
+			if (op === "export") return d.exportParts();
+			await d.detach();
+			return undefined;
+		}
+		if (!(d instanceof CowDisk)) throw new Error(`disk ${index} is ${d ? "not a CowDisk or an OpfsDisk" : "not attached"}`);
 		if (op === "export") return d.exportParts();
 		d.detach();
 		await d.saving?.catch(() => {});

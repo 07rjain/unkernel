@@ -166,8 +166,10 @@ export type ToWorker =
 	/**
 	 * An operation on disk `index` (built order), answered by "disk-result":
 	 * "detach" stops its saves, waits for the one in flight and closes its
-	 * store (before the owner replaces the store); "export" returns its
-	 * content as kwsparse parts (CowDisk.exportParts(): Blobs).
+	 * store (an OpfsDisk: lets the requests in flight finish, flushes and
+	 * closes its files; later ones fail), before the owner replaces the
+	 * store; "export" returns its content as kwsparse parts
+	 * (CowDisk.exportParts(), OpfsDisk.exportParts(): Blobs).
 	 */
 	| { t: "disk"; id: number; index: number; op: "detach" | "export" }
 	/** Evdev calls, in order (EVDEV_OP triples). */

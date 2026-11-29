@@ -16,6 +16,9 @@
 //
 // Backends (all share one interface, BlockDevice):
 //   * FileDisk (node/disk.ts): a disk image file, pread/pwrite (Node).
+//   * OpfsDisk (opfs-disk.ts): a disk in a directory of extent files with
+//     synchronous handles (OPFS in a dedicated worker, web/opfs.ts), no
+//     write cache, as FileDisk.
 //   * CowDisk: copy-on-write overlay (4 KiB blocks) over a read-only base.
 //     Without a store the overlay lives in memory. With a store (IdbStore
 //     in web/disk.ts keeps it in IndexedDB) it is persisted and loaded
@@ -83,7 +86,7 @@ export interface BlockDevice {
 	writeZeroes?(off: number, len: number): MaybePromise<unknown>;
 	/**
 	 * Flushes reach storage that outlives the host process or page (a file,
-	 * IndexedDB). Kernel.requestSync() waits only for such disks, which must
+	 * IndexedDB, OPFS). Kernel.requestSync() waits only for such disks, which must
 	 * also provide flushSeq and whenFlushed.
 	 */
 	readonly persistent?: boolean;

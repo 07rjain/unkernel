@@ -29,12 +29,13 @@
 // values nextSettings() reads.
 import { useEffect, useRef, useState, type ChangeEvent, type KeyboardEvent, type ReactNode } from "react";
 import { AUTO_SUSPEND_CHOICES, autoSuspendLabel } from "../autosuspend.ts";
-import { DATA_SIZES, DEFAULT_CMDLINE, dataSizeCap, DEFAULT_DISTRO, DISTROS_OFFERED, GL_DISTROS, VK_DISTROS } from "../config.ts";
-import { capitalize, fmtSize } from "../format.ts";
+import { DATA_SIZE_DEFAULT, DATA_SIZE_UNCAPPED, DEFAULT_CMDLINE, dataSizeCap, DEFAULT_DISTRO, DISTROS_OFFERED, GL_DISTROS, VK_DISTROS } from "../config.ts";
+import { capitalize } from "../format.ts";
 import { KW } from "../kw.ts";
 import { useStore, type Options as Opts } from "../store.ts";
 import { autoFont } from "../ui.ts";
 import { chooseExitNode } from "../tailscale.ts";
+import { StorageQuota, useStorageEstimate } from "./StorageQuota.tsx";
 
 /** A field changed: the store's option of its name, or the font size (applied at once). */
 export function onField(e: Event | ChangeEvent<HTMLInputElement | HTMLSelectElement>) {
@@ -274,35 +275,118 @@ export function DistroOptions() {
 /**
  * Storage: the data disk, and its size (?datasize=, GiB). A size above the
  * saved disk's grows it at the next boot (openDataDisk()'s size, the guest's
- * kwbox growfs). Every size is shown; those below the saved disk's (a disk
- * never shrinks) and above the browser's quota for the page
- * (navigator.storage; boot.ts clamps ?datasize= to it, as a disk larger than
- * the quota would fail its writes with EIO once the quota is used up) are off.
+ * kwbox growfs). Any whole GiB from the default, or the saved disk's size (a
+ * disk never shrinks), up to what the disk can fill: the browser's quota for
+ * the page less the site's other data (config.ts dataSizeCap(), which boot.ts
+ * clamps ?datasize= to, as a larger disk would fail its writes with EIO once
+ * the quota is used up); 64 where the browser reports no quota. Under it the
+ * quota line (StorageQuota.tsx: the disk's state, the quota, what uses it,
+ * the chosen size, why the disk is limited). In a tab without the disk (it
+ * is open in another tab) the size is not offered: that tab has the disk.
  */
 export function StorageOptions() {
 	const o = useStore((s) => s.options);
 	const disk = useStore((s) => s.disk);
+	const elsewhere = useStore((s) => s.diskElsewhere);
 	const have = disk?.saved ? Math.floor(disk.size / 1073741824) : 0;
-	const [quota, setQuota] = useState<number>();
-	useEffect(() => { navigator.storage?.estimate?.().then((e) => setQuota(e.quota), () => {}); }, []);
-	const cap = dataSizeCap(quota, have);
-	const sizes = [...new Set([...DATA_SIZES, have, Number(o.datasize)])].filter((n) => n >= DATA_SIZES[0]!).sort((a, b) => a - b);
-	const open = (n: number) => n >= have && n <= cap;
-	const want = Math.max(Number(o.datasize), have);
-	const value = String(sizes.filter((n) => open(n) && n <= want).at(-1) ?? have);
-	const capped = sizes.some((n) => n > cap);
-	const stops = sizes.map((n) => ({ value: String(n), tick: String(n), label: `${n} GiB`, off: !open(n) }));
+	const est = useStorageEstimate();
+	const cap = dataSizeCap(est ?? undefined, disk?.saved ? disk.used : 0, have);
+	const asked = Number(o.datasize);
+	const min = Math.max(DATA_SIZE_DEFAULT, have);
+	const max = Number.isFinite(cap) ? cap : Math.max(DATA_SIZE_UNCAPPED, have, asked);
+	const value = Math.min(max, Math.max(asked, min));
+	const [live, setLive] = useState<number | null>(null); // the whole GiB the slider is dragged to
 	return (
 		<OptionsForm>
 			<Checks>
 				<Check id="opt-data" name="data" on="on" off="off" value={o.data} label="Data disk" note="/data, saved in this browser" />
 			</Checks>
 			<div className="mt-4 max-w-sm">
-				<Slider id="opt-datasize" name="datasize" label="Disk size" value={value} stops={stops} disabled={o.data === "off"}
-					note={`Grows when you reboot, never shrinks; space is used as /data fills${capped && quota !== undefined ? `; up to ${fmtSize(quota)} in this browser` : ""}`}
-					noteId="opt-datasize-note" />
+				<DiskSize value={value} min={min} max={max} disabled={o.data === "off" || elsewhere} onLive={setLive}
+					note={elsewhere ? "Set in the tab that has the data disk" : undefined} />
 			</div>
+			<StorageQuota st={est} size={o.data === "off" || elsewhere ? undefined : live ?? value} cap={cap} asked={asked} />
 		</OptionsForm>
+	);
+}
+
+/**
+ * Disk size: a slider from `min` to `max` GiB and a number field beside it for
+ * an exact size. The slider follows the pointer smoothly while dragged (step
+ * "any", its position kept here), shows and marks (`onLive`, the quota bar's
+ * size mark) the whole GiB it is on, and sets the option once let go (its
+ * change event); the arrow keys step one GiB, Page Up and Down ten, Home and
+ * End go to either end. The number field applies a typed size once it is in
+ * range, and the nearest one in range on Enter or when left. Neither has a
+ * name: the form's listeners leave them alone.
+ */
+function DiskSize({ value, min, max, disabled, note, onLive }: { value: number; min: number; max: number; disabled: boolean; note?: string; onLive: (n: number | null) => void }) {
+	const [draft, setDraft] = useState<string | null>(null);
+	const [drag, setDrag] = useState<number | null>(null);
+	const range = useRef<HTMLInputElement>(null);
+	const fixed = disabled || min >= max;
+	const clamp = (n: number) => Math.min(max, Math.max(min, Math.round(n)));
+	const set = (n: number) => pick("datasize", String(clamp(n)));
+	const at = (n: number) => `calc(${max > min ? (n - min) / (max - min) : 0} * (100% - var(--thumb)) + var(--thumb) / 2)`;
+	const shown = drag === null ? value : clamp(drag);
+	// Let go (or a click on the track): the whole GiB it is on becomes the option.
+	const release = useRef(() => {});
+	release.current = () => {
+		if (drag === null) return;
+		setDrag(null);
+		onLive(null);
+		set(drag);
+	};
+	useEffect(() => {
+		const el = range.current!;
+		const done = () => release.current();
+		el.addEventListener("change", done);
+		return () => el.removeEventListener("change", done);
+	}, []);
+	const commit = (v: string) => {
+		setDraft(null);
+		if (/^\d+$/.test(v.trim())) set(Number(v));
+	};
+	const KEYS: Record<string, (n: number) => number> = {
+		ArrowLeft: (n) => n - 1, ArrowDown: (n) => n - 1, ArrowRight: (n) => n + 1, ArrowUp: (n) => n + 1,
+		PageDown: (n) => n - 10, PageUp: (n) => n + 10, Home: () => min, End: () => max,
+	};
+	return (
+		<div className="flex flex-col gap-1.5 text-[11.5px] text-faint [--thumb:12px]">
+			<div className="flex items-center justify-between gap-2">
+				<label htmlFor="opt-datasize">Disk size</label>
+				<span className={`flex items-baseline gap-1.5 font-mono text-[12px] text-fg ${disabled ? "opacity-50" : ""}`}>
+					<input id="opt-datasize-gib" type="number" inputMode="numeric" min={min} max={max} step={1} value={draft ?? shown} disabled={fixed}
+						aria-label="Disk size in GiB" aria-describedby="opt-datasize-note"
+						onChange={(e) => {
+							const v = e.currentTarget.value;
+							setDraft(v);
+							if (/^\d+$/.test(v) && +v >= min && +v <= max) pick("datasize", v);
+						}}
+						onBlur={(e) => commit(e.currentTarget.value)}
+						onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); commit(e.currentTarget.value); } }}
+						className="field h-6 w-[4.5rem] px-1.5 text-right tabular-nums" />
+					GiB
+				</span>
+			</div>
+			<input ref={range} id="opt-datasize" type="range" min={min} max={max} step="any" value={drag ?? value} disabled={fixed}
+				aria-valuetext={`${shown} GiB`} aria-describedby="opt-datasize-note"
+				onChange={(e) => { const v = +e.currentTarget.value; setDrag(v); onLive(clamp(v)); }}
+				onKeyDown={(e) => {
+					const to = KEYS[e.key];
+					if (!to || e.altKey || e.ctrlKey || e.metaKey) return;
+					e.preventDefault();
+					setDrag(null);
+					onLive(null);
+					set(to(value));
+				}}
+				className="slider w-full disabled:cursor-not-allowed disabled:opacity-50" style={{ "--fill": at(drag ?? value) } as never} />
+			<div className={`relative h-3.5 font-mono text-[11px] leading-[14px] tabular-nums select-none ${disabled ? "opacity-50" : ""}`} aria-hidden="true">
+				<span className="absolute top-0 -translate-x-1/2" style={{ left: at(min) }}>{min}</span>
+				{max > min && <span className="absolute top-0 -translate-x-1/2" style={{ left: at(max) }}>{max}</span>}
+			</div>
+			<small id="opt-datasize-note" className="text-[11.5px] text-faint">{note ?? "Grows when you reboot, never shrinks; space is used as /data fills"}</small>
+		</div>
 	);
 }
 

@@ -225,7 +225,12 @@ parts that are easy to get wrong.
   `StoreIndex.gen` and `uid`); its seal takes the dirty blocks
   synchronously (no flush can be queued: nothing is in flight) and saves
   them as the next save in the chain, so later guest writes go to later
-  saves. FileDisk keeps it in `<image>.kwsnap` (`{"uid", "gen"}`, created
+  saves. OpfsDisk keeps it in its header, written and flushed before the
+  first write of each generation; its seal flushes every written extent
+  synchronously; its identity is a CowDisk store's of the same name
+  (`store kwdisk:<name> <identity> uid=<uid>`), so a disk copied between
+  them with its uid and generation (`migrateDataDisk()`) resumes the same
+  snapshot. FileDisk keeps it in `<image>.kwsnap` (`{"uid", "gen"}`, created
   by the first snapshot that includes the image, then rewritten and
   synced before the first write of each generation); the image's size and
   mtime are the stamp. A CowDisk without a store can be in a snapshot only
@@ -577,7 +582,9 @@ parts that are easy to get wrong.
   IndexedDB transactions; `stop()` waits for that (12 s at most). A worker
   crash is a 255 "fatal" exit. `detachDisk(i)` stops disk `i`'s saves,
   waits for the one in flight and closes its store, so the owner may then
-  write the store; `exportDisk(i)` returns `CowDisk.exportParts()`.
+  write the store (an OpfsDisk: its requests in flight finish, its files are
+  flushed and closed, later requests fail); `exportDisk(i)` returns
+  `exportParts()` (CowDisk or OpfsDisk).
 - Snapshots in worker mode: `WorkerKernel.snapshot()` checks the mounts
   here (the 9p servers run on the owner, which the worker's snapshot
   point cannot save, so it refuses while anything is mounted unless the
@@ -2021,7 +2028,13 @@ parts that are easy to get wrong.
 
 - `BlockHost` serves kwblk. Backends: `FileDisk` (`js/node/disk.ts`,
   `readSync`/`writeSync` straight into kernel memory, flush =
-  `fdatasync`, no discard), `HttpBase` (read-only HTTP Range base in
+  `fdatasync`, no discard), `OpfsDisk` (`js/core/opfs-disk.ts` over a
+  small directory interface, `OpfsDiskDir`; OPFS in `js/web/opfs.ts`, a
+  dedicated worker only: synchronous handles), a disk in 8 MiB extent files
+  with a two-slot header, no write cache, flush = `flush()` of each extent
+  written since the last, discard deletes a whole extent; data-disk.md,
+  Persistence in the browser, has its layout and rules;
+  `test/opfs-disk.test.ts` tests it over an in-memory directory, `HttpBase` (read-only HTTP Range base in
   256 KiB chunks, kept in memory; `open()` fetches the first chunk, then
   the `prefetch` below), `CowDisk` (a 4 KiB copy-on-write overlay
   over a base, in memory or in IndexedDB through `IdbStore` in
@@ -2118,6 +2131,18 @@ parts that are easy to get wrong.
   record: every write drops it (`#dropAhead`), including one that lands
   while the fetch is in flight (`aheadPending`).
 - The persistence rules for the data disk are in data-disk.md.
+  `openDataDisk()`, `importDataDisk()`, `resetDataDisk()` and the `data`
+  spec take `backend: "idb" | "opfs"` (default "idb"). With "opfs" an
+  open or import outside a dedicated worker, or where OPFS is refused (no
+  secure context, `navigator.storage.getDirectory` missing or throwing),
+  rejects with an `OpfsUnavailableError`, a disk another worker holds with
+  a `DiskInUseError`; there is no snapshot mode. `dir` puts the disk in
+  another `OpfsDiskDir` (the tests' in-memory one). `dataDiskInfo()` reads
+  either store without opening it; `migrateDataDisk()` copies IndexedDB to
+  OPFS, one way (a fenced disk is refused); `fenceDataDisk()` sets the
+  IndexedDB disk aside; `clearMovedDataDisk()` removes a fenced disk's
+  blocks in batches, keeping its meta as a tombstone
+  (`IdbStore.removeBlocks()`, which checks the fence in each transaction).
 - kwsparse (`js/core/kwsparse.ts`, CLI `kernel/tools/kwsparse.mjs`):
   magic `KWSPARS1`, u64 LE size, u32 LE block size, u32 LE count, the
   sorted u64 LE block indices, then the blocks. Usually gzipped.
