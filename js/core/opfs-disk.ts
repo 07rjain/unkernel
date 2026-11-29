@@ -315,20 +315,11 @@ export class OpfsDisk implements BlockDevice {
 			const n = readAll(meta, head, 0);
 			const header = decodeHeader(head.subarray(0, n));
 			const disk = new OpfsDisk(dir, meta, header, await dir.list(), opts);
-			disk.#scanSizes();
+			await disk.measure(); // the extents' lengths, so the first stats (the page's attach line) have them
 			return disk;
 		} catch (e) {
 			try { meta.close(); } catch {}
 			throw e;
-		}
-	}
-
-	/** Fill in the lengths of the extents not opened yet (stats only; best effort). */
-	#scanSizes(): void {
-		const size = this.dir.size?.bind(this.dir);
-		if (!size) return;
-		for (const x of this.#present) {
-			void size(extentName(x)).then((n) => { if (this.#present.has(x) && !this.#open.has(x)) this.#sizes.set(x, n); }, noop);
 		}
 	}
 
