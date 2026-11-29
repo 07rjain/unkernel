@@ -85,6 +85,17 @@
   KB gzip; btrfs about 1 MB of code, the zstd compressor it selects 410
   KB) and 28 ms of boot (the raid6 benchmark 24 ms, the xor speed check
   4.5 ms); it is off.
+- Images of other systems' disks: MSDOS_FS and VFAT_FS (UTF-8 names by
+  default), EXFAT_FS, ISO9660_FS with JOLIET and ZISOFS, the NLS tables
+  CODEPAGE_437 and ISO8859_1 (FAT's defaults) and UTF8, which is
+  NLS_DEFAULT (Joliet's names). An MBR image with FAT32 and ext4
+  partitions, a GPT image with an EFI system partition, exFAT written in
+  the guest (fsck clean on the host) and a Rock Ridge, Joliet and zisofs
+  ISO mount and read. +199,988 bytes lowered (9,990,616 to 10,190,604),
+  +77,671 gzip -n -9 (3,317,945 to 3,395,616), no new imports, 36 KiB
+  less RAM available at boot at 2 GiB (2026-11-29). Measured on the same
+  base and off: UDF_FS +94 KB lowered (+37 KB gzip), HFSPLUS_FS +118 KB
+  (+47 KB), NTFS3_FS +229 KB (+96 KB; ntfs-3g runs on FUSE).
 - kwcam (devices.md): MEDIA_SUPPORT, MEDIA_SUPPORT_FILTER with every
   media category off and MEDIA_SUBDRV_AUTOSELECT off, VIDEO_KWCAM (which
   selects VIDEO_DEV and VIDEOBUF2_DMA_CONTIG): the V4L2 core, videobuf2 and
@@ -139,7 +150,6 @@ has moved a lot:
 | Option(s) | raw | gzip | RAM | enables / checked |
 | --- | ---: | ---: | ---: | --- |
 | KEYS | +64 KB | +24 KB | 4 KiB | keyctl (systemd's other ENOSYS), cryptsetup |
-| VFAT_FS + NLS 437, iso8859-1, utf8 | +92 KB | +35 KB | 20 KiB | FAT images |
 | SWAP + ZRAM (lzo-rle) | +96 KB | +36 KB | 4 KiB | swap for 256 MiB phones; 64 MiB zram swapon worked |
 | TLS + CRYPTO_CHACHA20POLY1305 | +181 KB | +66 KB | 40 KiB | kTLS works, but curl, Node, Go, rustls, BoringSSL and busybox wget never use it |
 | IO_URING | +192 KB | +71 KB | 16 KiB | liburing, PostgreSQL |
