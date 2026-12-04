@@ -430,6 +430,11 @@ console.log(stdout.trim());
 		await Promise.all([kernel.cancelled, initrd.cancelled]);
 	});
 
+	test("loadKernelModule() with an aborted signal does not compile kernel bytes", async () => {
+		await assert.rejects(sdk.loadKernelModule(new Uint8Array(kernelBytes), { signal: AbortSignal.abort(), smp: true }),
+			(e: unknown) => e instanceof sdk.BootError && e.stage === "download" && e.message === "aborted");
+	});
+
 	test("loadKernelModule() and loadBytes() read file: URLs and paths from disk; one Module boots several kernels, inline and in a worker, the SMP one on 2 CPUs", async (t) => {
 		const url = testKernel ? pathToFileURL(testKernel) : bundledKernelUrl;
 		const up = await sdk.loadKernelModule(url);

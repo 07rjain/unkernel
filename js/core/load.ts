@@ -213,18 +213,25 @@ export async function loadBytes(src: BytesSource, opts: LoadOptions = {}): Promi
  */
 export async function loadKernelModule(src: KernelSource, opts: LoadOptions = {}): Promise<WebAssembly.Module> {
 	if (src instanceof WebAssembly.Module) return src;
+	// Aborted (by the caller, or because the initrd beside it failed): skip the steps left.
+	const checkAborted = () => {
+		if (opts.signal?.aborted) throw new BootError("download", "aborted", { cause: opts.signal.reason });
+	};
 	const compile = async (bytes: Uint8Array) => {
+		checkAborted();
 		try {
 			bytes = await gunzipBytes(bytes);
 		} catch (e) {
 			throw new BootError("download", `The kernel is gzip that does not decompress: ${(e as Error).message}`, { cause: e });
 		}
+		checkAborted();
 		if (opts.smp) {
 			try {
 				bytes = (await smpKernelFromBundle(bytes)) ?? bytes;
 			} catch (e) {
 				throw new BootError("compile", `Deriving the SMP kernel from the bundle failed: ${(e as Error).message}`, { cause: e });
 			}
+			checkAborted();
 		}
 		try {
 			return await WebAssembly.compile(bytes as Uint8Array<ArrayBuffer>);
