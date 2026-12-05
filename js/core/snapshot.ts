@@ -29,7 +29,8 @@ import type { SoundSnapshot } from "./sound.ts";
 import type { TtySessionSnapshot } from "./tty.ts";
 import type { VirtioTransportSnapshot } from "./virtio.ts";
 import type { VsockSnapshot } from "./vsock.ts";
-import { hasSimdZeroScan, isZeroBytes } from "./zero-scan.ts";
+import { hasSimd } from "./simd.ts";
+import { isZeroBytes } from "./zero-scan.ts";
 
 /**
  * The host side of each device the machine had. A key is present when the
@@ -423,7 +424,7 @@ export function restoreSnapshotMemory(dst: Uint8Array, src: Uint8Array, dstUsedE
 	}
 	const known = usedOf(src);
 	// With a chunk map, scan just the marked pages and keep the cheap JS exit.
-	const isZero = !known && hasSimdZeroScan() ? isZeroUnindexedChunk : isZeroChunk;
+	const isZero = !known && hasSimd() ? isZeroUnindexedChunk : isZeroChunk;
 	const used = new Uint8Array(src.byteLength / CHUNK);
 	let runStart = -1;
 	const flush = (end: number) => {
@@ -454,7 +455,7 @@ export function encodeSnapshot(s: KernelSnapshot): Uint8Array {
 	if (mem.byteLength % CHUNK || mem.byteOffset % 4) throw new Error("snapshot memory must be whole 64 KiB pages");
 	const chunks: number[] = [];
 	const known = usedOf(mem);
-	const isZero = !known && hasSimdZeroScan() ? isZeroUnindexedChunk : isZeroChunk;
+	const isZero = !known && hasSimd() ? isZeroUnindexedChunk : isZeroChunk;
 	for (let off = 0, c = 0; off < mem.byteLength; off += CHUNK, c++) if ((!known || known[c]) && !isZero(mem, off)) chunks.push(c);
 	const header = encoder.encode(JSON.stringify({
 		version: s.version, fingerprint: s.fingerprint, cpus: s.cpus ?? 1, memory64: s.memory64, memoryBytes: mem.byteLength,

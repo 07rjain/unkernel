@@ -1,21 +1,13 @@
 // SPDX-License-Identifier: MIT
 // Copyright (C) 2026 mizchi
 // Copyright (C) 2026 Pooya Parsa <pooya@pi0.io>
-// XRGB8888 to RGBA conversion (js/core/display.ts, js/core/pixel-simd.ts)
-// without a kernel, and the embedded SIMD module against its Zig source.
+// XRGB8888 to RGBA conversion (js/core/display.ts, with js/core/simd.ts)
+// without a kernel.
 //
 //   node --test test/display.test.ts
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import path from "node:path";
 import { test } from "node:test";
-import { fileURLToPath } from "node:url";
 import { DisplayHost, FOURCC_XRGB8888, xrgbToRgba } from "../js/core/display.ts";
-import { pixelSimdWasm } from "../js/core/pixel-simd.ts";
-
-const root = fileURLToPath(new URL("..", import.meta.url));
 
 /** Packed XRGB8888 pixels with distinct channels, and their RGBA. */
 function pattern(width: number, height: number, buffer?: ArrayBufferLike, offset = 0): { input: Uint8Array; expected: Uint8ClampedArray } {
@@ -36,7 +28,7 @@ function pattern(width: number, height: number, buffer?: ArrayBufferLike, offset
 }
 
 test("packed framebuffer conversion covers a scratch boundary, tail pixels and in-place output", () => {
-	// 1025 x 257 pixels: more than the 1 MiB scratch, and not a multiple of 4.
+	// 1025 x 257 pixels: several times the 64 KiB SIMD scratch, and not a multiple of 4.
 	const width = 1025, height = 257;
 	const { input, expected } = pattern(width, height);
 	assert.deepEqual(xrgbToRgba(input, width, height), expected);
@@ -70,25 +62,5 @@ test("readRGBA() converts a packed scanout and one with padded rows", () => {
 		assert.equal(frame.data, out);
 		assert.deepEqual([frame.width, frame.height], [width, height]);
 		assert.deepEqual(frame.data, expected, `pad ${pad}`);
-	}
-});
-
-const zig = process.env.ZIG ?? "zig";
-const zigVersion = spawnSync(zig, ["version"], { encoding: "utf8" });
-const noZig = zigVersion.status !== 0 ? `no ${zig} on PATH` :
-	!zigVersion.stdout.startsWith("0.16.") ? `zig ${zigVersion.stdout.trim()}, not 0.16` : false;
-
-test("the embedded pixel SIMD module is the build of pixel-simd.zig", { skip: noZig }, () => {
-	const dir = mkdtempSync(path.join(tmpdir(), "pixel-simd-"));
-	try {
-		const out = path.join(dir, "pixel-simd.wasm");
-		// The command in js/core/pixel-simd.ts.
-		const r = spawnSync(zig, ["build-exe", "js/core/pixel-simd.zig", "-target", "wasm32-freestanding", "-mcpu=mvp+simd128",
-			"-O", "ReleaseFast", "-fno-entry", "-fstrip", "-rdynamic", "--stack", "0", "--global-base=16",
-			"--max-memory=1114112", `-femit-bin=${out}`], { cwd: root, encoding: "utf8" });
-		assert.equal(r.status, 0, r.stderr);
-		assert.deepEqual(new Uint8Array(readFileSync(out)), pixelSimdWasm);
-	} finally {
-		rmSync(dir, { recursive: true, force: true });
 	}
 });

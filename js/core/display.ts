@@ -27,7 +27,7 @@
 // guest when it changes (KernelInstance.updateDisplaySize(): a hotplug);
 // kwfb takes it at the next first open.
 
-import { simdXrgbToRgba } from "./pixel-simd.ts";
+import { getSimd } from "./simd.ts";
 
 /** DRM fourcc of XRGB8888 ("XR24"): 32-bit pixels, little endian B, G, R, X. */
 export const FOURCC_XRGB8888 = 0x34325258;
@@ -296,6 +296,27 @@ export function xrgbToRgba(src: Uint8Array, width: number, height: number, out?:
 		dst[i] = 0xff000000 | ((p & 0xff) << 16) | (p & 0xff00) | ((p >>> 16) & 0xff);
 	}
 	return data;
+}
+
+/**
+ * Convert the leading whole 16-byte vectors with the SIMD module and return
+ * the number of pixels done: 0 for small frames, aliased input and output
+ * (the scalar loop handles those), or without the module.
+ */
+function simdXrgbToRgba(src: Uint32Array, dst: Uint32Array): number {
+	if (src.length < 1024 || src.buffer === dst.buffer) return 0;
+	const simd = getSimd();
+	if (!simd) return 0;
+	const length = src.byteLength - (src.byteLength % 16);
+	const input = new Uint8Array(src.buffer, src.byteOffset, length);
+	const output = new Uint8Array(dst.buffer, dst.byteOffset, length);
+	for (let i = 0; i < length; i += simd.scratch.length) {
+		const chunk = input.subarray(i, i + simd.scratch.length);
+		simd.scratch.set(chunk);
+		simd.rgba(chunk.length);
+		output.set(simd.scratch.subarray(0, chunk.length), i);
+	}
+	return length / 4;
 }
 
 /** A frame as a binary PPM (P6) image. */
