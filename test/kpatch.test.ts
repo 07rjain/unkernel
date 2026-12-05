@@ -82,8 +82,8 @@ test("byte patch: zero and literal runs cross control boundaries", async () => {
 	const overrun = patch.slice();
 	overrun[overrun.length - 4] = 2; // Two trailing zeros where only one fits.
 	await assert.rejects(applyKernelPatch(base, overrun, { verify: false }), /corrupt difference bytes/);
-	await assert.rejects(applyKernelPatch(base, patch.subarray(0, -1), { verify: false }), /corrupt difference bytes/);
-	await assert.rejects(applyKernelPatch(base, Uint8Array.of(...patch, 0), { verify: false }), /corrupt extra bytes/);
+	await assert.rejects(applyKernelPatch(base, patch.subarray(0, -1), { verify: false }), /truncated/);
+	await assert.rejects(applyKernelPatch(base, Uint8Array.of(...patch, 0), { verify: false }), /padded/);
 });
 
 const uleb = (n: number) => { const o: number[] = []; do { let b = n & 0x7f; n = Math.floor(n / 128); if (n) b |= 0x80; o.push(b); } while (n); return o; };

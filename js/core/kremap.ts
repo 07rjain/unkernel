@@ -257,6 +257,9 @@ export function applyRemap(base: Uint8Array, m: Remap): Uint8Array {
 	const codeWidth = code[2] - code[1] - 1;
 	const codeSize = out.reserveSize(codeWidth);
 	out.uleb(n);
+	// m.data holds [start, end, delta] triples, sorted and disjoint (as
+	// kernel/tools/kwremap.mjs makes them, and mapData()'s search needs): the
+	// first start and the last end bound every value mapData() can move.
 	const dataBounds = [m.data[0] ?? Infinity, m.data[m.data.length - 2] ?? -Infinity] as const;
 	const map = (t: Int32Array, v: number) => (v < t.length ? t[v]! : v);
 	for (let i = 0; i < n; i++) {

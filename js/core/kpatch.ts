@@ -103,7 +103,8 @@ export async function applyKernelPatch(base: Uint8Array, patch: Uint8Array, { ve
 				diffAt += r.uleb();
 				const lit = r.uleb();
 				literalEnd = r.p + lit;
-				if (diffAt + lit > addTotal || literalEnd > extraStart) throw new Error("kernel patch: corrupt difference bytes");
+				if (diffAt + lit > addTotal) throw new Error("kernel patch: corrupt difference bytes");
+				if (literalEnd > extraStart) throw new Error("kernel patch: truncated (its difference runs reach into the extra bytes at its end)");
 			}
 			const changed = Math.min(end - diffAt, literalEnd - r.p);
 			if (changed <= 0) continue;
@@ -117,7 +118,7 @@ export async function applyKernelPatch(base: Uint8Array, patch: Uint8Array, { ve
 		o += copy; ep += copy;
 		op += seek;
 	}
-	if (r.p !== extraStart) throw new Error("kernel patch: corrupt extra bytes");
+	if (r.p !== extraStart) throw new Error("kernel patch: bytes left between its difference runs and its extra bytes (padded?)");
 	if (o !== out.length) throw new Error("kernel patch: short output");
 	if (subtle && !equal(new Uint8Array(await subtle.digest("SHA-256", out)), h.targetSha256))
 		throw new Error("kernel patch: the result does not match the patch's hash");
