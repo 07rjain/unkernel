@@ -23,7 +23,11 @@
 // for Chromium (chromium.ts). It reads the GNOME wallpaper setting at
 // start and GLib aborts it (status 133, "Settings schema
 // 'org.gnome.desktop.background' is not installed") without its schema,
-// gsettings-desktop-schemas, which the package does not depend on. It runs
+// gsettings-desktop-schemas, which the package does not depend on. Its
+// desktop integration starts Debian's Qt 5, which aborts it (status 134,
+// "Could not find the Qt platform plugin \"wayland\"") without Qt 5's
+// Wayland plugin, qtwayland5, which it does not depend on either (the
+// guest's QT_QPA_PLATFORM falls back to xcb, and there is no X). It runs
 // in a session bus of its own and without background requests, as Chromium
 // does (the failed system bus connections it logs are harmless).
 import type { TerminalApp } from "../types.ts";
@@ -90,7 +94,7 @@ export default {
 	icon: { svg: '<path fill-rule="evenodd" d="M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20Zm0 2.7c-2.1 0-3.8 3.3-3.8 7.3s1.7 7.3 3.8 7.3 3.8-3.3 3.8-7.3-1.7-7.3-3.8-7.3Z"/>' },
 	colors: ["#f87171", "#7f1d1d"],
 	needs: { net: true, wayland: true },
-	packages: { debian: ["opera-stable", "gsettings-desktop-schemas", "libegl1", "libegl-mesa0", "fonts-liberation", "dbus-daemon"] },
+	packages: { debian: ["opera-stable", "gsettings-desktop-schemas", "qtwayland5", "libegl1", "libegl-mesa0", "fonts-liberation", "dbus-daemon"] },
 	files: {
 		"/etc/apt/keyrings/opera.asc": KEY,
 		"/etc/apt/sources.list.d/opera.sources": SOURCES,
