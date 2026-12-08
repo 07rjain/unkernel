@@ -2435,7 +2435,7 @@ console.log(stdout.trim());
 			await assert.rejects(writeGuestFile(k.vm, "/tmp/gf-dir/pipe", Uint8Array.of(1)), /writeGuestFile \/tmp\/gf-dir\/pipe: destination is not a regular file/);
 			await assert.rejects(writeGuestFile(k.vm, "/tmp/gf-dir/target-link", Uint8Array.of(9, 9, 9)), /writeGuestFile \/tmp\/gf-dir\/target-link: destination is not a regular file/);
 			await assert.rejects(writeGuestFile(k.vm, "/tmp/gf-dir/dangling", Uint8Array.of(1)), /writeGuestFile \/tmp\/gf-dir\/dangling: destination is not a regular file/);
-			await assert.rejects(writeGuestFile(k.vm, "/tmp/gf-no-such-parent/file.bin", Uint8Array.of(1)), /writeGuestFile \/tmp\/gf-no-such-parent\/file\.bin:/);
+			await assert.rejects(writeGuestFile(k.vm, "/tmp/gf-no-such-parent/file.bin", Uint8Array.of(1)), /writeGuestFile \/tmp\/gf-no-such-parent\/file\.bin: .*\/tmp\/gf-no-such-parent.*No such file or directory/);
 			assert.ok(Buffer.from(await readGuestFile(k.vm, target)).equals(Buffer.from(before)), "rejected symlink write left target untouched");
 
 			// Small maxBuffer cap rejects with PtyError ENOBUFS.
