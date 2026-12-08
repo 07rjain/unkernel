@@ -424,6 +424,8 @@ export class Kernel {
 	retFromFork!: (prev: bigint, next: bigint) => Promise<unknown>;
 	/** performance.now() at kernel entry. */
 	bootTime = 0;
+	/** Resumed from a snapshot (KernelConfig.restore, which boot() lets go once loaded). */
+	restored = false;
 	/** Polled from the clock import, if set (KernelPoller). */
 	poller: KernelPoller | null = null;
 	/** The kernel build: its linux_banner (compile time and build number), once instantiated. */
@@ -711,7 +713,7 @@ export class Kernel {
 				irqWord0: this.irqAddr ?? 0,
 				epochMs: performance.timeOrigin - this.wasi.monoOffset, clock: this.sharedClock(),
 				// A restored kernel starts its CPUs only to resume them (__kw_resume).
-				resume: !!this.opts.restore,
+				resume: this.restored,
 				jit: this.jit.stats.enabled, memory64: this.memory64, jitMirror,
 				console: this.conRing!.buffer, consoleFull: this.conReader ? "post" : "wait",
 			});
@@ -1098,6 +1100,14 @@ export class Kernel {
 			w.reject(new Error(`snapshot: ${busy.join(", ")} in flight`));
 			return -EBUSY;
 		}
+		// The memory first: a copy that cannot be allocated refuses the snapshot before any disk is sealed.
+		let copy: { memory: Uint8Array; freeBytes: number };
+		try {
+			copy = copySnapshotMemory(this.u8(), freeBits ? this.u8().subarray(Number(freeMap), Number(freeMap) + Math.ceil(Number(freeBits) / 8)) : null, Number(freeBits ?? 0));
+		} catch (e) {
+			w.reject(new Error(`snapshot: the memory could not be copied (${(e as Error)?.message ?? e})`));
+			return -EBUSY;
+		}
 		// The disks' content at this point (no request in flight) becomes
 		// durable; their next writes start a new generation.
 		const sealed: Array<{ state: DiskSnapshotState; done: Promise<void> }> = [];
@@ -1112,7 +1122,7 @@ export class Kernel {
 		pending.reduce((off, c) => (input.set(c, off), off + c.length), 0);
 		const snap: KernelSnapshot = {
 			version: 1, fingerprint: this.fingerprint, cpus: this.cpus, memory64: this.memory64,
-			...copySnapshotMemory(this.u8(), freeBits ? this.u8().subarray(Number(freeMap), Number(freeMap) + Math.ceil(Number(freeBits) / 8)) : null, Number(freeBits ?? 0)),
+			...copy,
 			monotonicMs: this.wasi.monotonicMs(),
 			consoleSize: this.consoleSize, input, disks: sealed.map((s) => s.state),
 			devices: this.saveDevices(),
@@ -1451,7 +1461,12 @@ export class Kernel {
 		}
 
 		this.retFromFork = WebAssembly.promising(ex.ret_from_fork as (...args: unknown[]) => unknown) as Kernel["retFromFork"];
-		if (restore) this.loadSnapshot(restore);
+		if (restore) {
+			this.loadSnapshot(restore);
+			// The memory holds it now: the Kernel does not keep the snapshot (nor the caller's config changed).
+			this.restored = true;
+			this.opts = { ...this.opts, restore: undefined };
+		}
 		// After a snapshot's memory: a saved kernel may have been sampling.
 		if (this.opts.profile) {
 			const p = new Profiler(this.opts.profile);

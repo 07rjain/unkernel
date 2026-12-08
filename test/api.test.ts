@@ -3135,7 +3135,7 @@ console.log(stdout.trim());
 		await assert.rejects(boot(t, { kernel: module, vsock: false, restore: snap, disks: [disk()], log: () => {} }), /was written after the snapshot/);
 	});
 
-	test("worker mode: snapshot() in the worker, resumed inline and in a worker (a 2 GiB memory is shared, not detached)", async (t) => {
+	test("worker mode: snapshot() in the worker, resumed inline and in a worker (a 2 GiB memory is shared, not detached; transferRestore drops the caller's view)", async (t) => {
 		const vm = await boot(t, { worker: true, vsock: false, log: () => {} });
 		assert.ok(vm instanceof sdk.WorkerKernel);
 		const a = screen(vm);
@@ -3154,13 +3154,16 @@ console.log(stdout.trim());
 		await b.waitFor(/inline-w-kept/);
 		await vm2.stop({ reason: "test" });
 
+		const shared = snap.memory;
 		const vm3 = await boot(t, { worker: true, vsock: false, restore: snap, transferRestore: true, log: () => {} });
-		assert.equal(snap.memory.byteLength, 2048 * 1048576, "a shared memory is posted as it is");
+		assert.equal(shared.byteLength, 2048 * 1048576, "a shared memory is posted as it is");
+		assert.equal(snap.memory.byteLength, 0, "transferRestore gives up the caller's view of it, as of a transferred one");
 		const c = screen(vm3);
 		vm3.write("echo worker-$X\n");
 		await c.waitFor(/worker-w-kept/);
 		vm3.write("poweroff\n");
 		assert.equal((await vm3.exited).code, 0);
+		await assert.rejects(boot(t, { vsock: false, restore: snap, log: () => {} }), /snapshot: its memory is empty \(transferRestore gave it to an earlier restore\)/);
 	});
 
 	test("worker mode: transferRestore detaches a memory under 2 GiB", async (t) => {
@@ -3175,6 +3178,32 @@ console.log(stdout.trim());
 		await b.waitFor(/back-42/);
 		vm2.write("poweroff\n");
 		assert.equal((await vm2.exited).code, 0);
+		await assert.rejects(boot(t, { worker: true, vsock: false, restore: snap, transferRestore: true, log: () => {} }), /snapshot: its memory is empty/);
+	});
+
+	// The restored kernel has its own copy (docs/1.sdk/14.snapshots.md): one the caller dropped must not stay held.
+	test("a snapshot restored inline or in a worker is left to the garbage collector once createKernel() resolved", async (t) => {
+		setFlagsFromString("--expose-gc");
+		const gc = runInNewContext("gc") as () => void;
+		const vm = await boot(t, { vsock: false, memoryMiB: 512, log: () => {} });
+		await screen(vm).waitFor(PROMPT);
+		const saved = sdk.encodeSnapshot(await vm.snapshot({ stop: true }));
+		for (const worker of [false, true]) {
+			const [vm2, memory] = await (async () => {
+				const snap = sdk.decodeSnapshot(saved);
+				return [await boot(t, { worker, vsock: false, restore: snap, log: () => {} }), new WeakRef(snap.memory)] as const;
+			})();
+			const b = screen(vm2);
+			vm2.write("echo back-$((6*7))\n");
+			await b.waitFor(/back-42/);
+			for (let i = 0; i < 50 && memory.deref(); i++) {
+				await new Promise((r) => setTimeout(r, 20));
+				gc();
+			}
+			// (a boolean: a failure that carried the 512 MiB buffer would not survive its report)
+			assert.ok(memory.deref() === undefined, `${worker ? "worker mode" : "inline"}: the restored snapshot's memory is still reachable`);
+			await vm2.stop({ reason: "test over" });
+		}
 	});
 
 	test("worker mode: snapshot() with a data disk, resumed in a worker and saved again, then inline; refused once the disk changed", async (t) => {
