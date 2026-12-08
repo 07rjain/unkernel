@@ -6,7 +6,7 @@
 // kernel is, how to read local files and how to start a worker. With
 // `worker: true` the kernel runs in a worker (worker-host.ts) instead.
 
-import type { BlockDevice, BlockStats } from "./block.ts";
+import { MAX_DEVS, type BlockDevice, type BlockStats } from "./block.ts";
 import type { CpuBlocker, CpuEndpoint, CpuInit, CpuLimit } from "./cpu.ts";
 import type { DisplayFrame, DisplayHost, DisplayMode, DisplayOption, DisplaySize, DisplayStats } from "./display.ts";
 import type { Evdev, InputHost, InputState, InputStats } from "./input.ts";
@@ -109,7 +109,8 @@ export interface CreateKernelOptions {
 	 * FileDisk on Node, or your own BlockDevice), or specs (devices.ts:
 	 * plain data such as { kind: "file", path } on Node or { kind: "data",
 	 * template: "bundled" } in browsers), which the instance builds, owns
-	 * and closes at exit. Worker mode takes specs only.
+	 * and closes at exit. Worker mode takes specs only. The kernel takes at
+	 * most 16 (MAX_DEVS), the distro image included: more is a BootError.
 	 */
 	disks?: Array<BlockDevice | DiskSpec>;
 	/**
@@ -707,6 +708,15 @@ export function attachBluetoothController(host: Bluetooth, controller: NonNullab
 	host.attach(controller).catch((e) => log(`[bluetooth] ${(e as Error)?.message ?? e}`));
 }
 
+/** Close a disk built from a spec: its close() (OpfsDisk, DistroDisk, FileDisk) or its store's (a CowDisk). */
+async function closeDisk(d: BlockDevice): Promise<void> {
+	try {
+		const c = d as BlockDevice & { close?: () => void; store?: { close?: () => Promise<void> } | null };
+		if (typeof c.close === "function") c.close();
+		else await c.store?.close?.();
+	} catch {}
+}
+
 function isBackend(n: NetDevice | NetBackend): n is NetBackend {
 	return typeof (n as NetBackend).connect === "function" && typeof (n as NetDevice).send !== "function";
 }
@@ -974,13 +984,7 @@ export class KernelInstance implements KernelHandle {
 
 	async #closeDisks(): Promise<void> {
 		await this.settled();
-		for (const d of this.#owned) {
-			try {
-				const c = d as BlockDevice & { close?: () => void; store?: { close?: () => Promise<void> } | null };
-				if (typeof c.close === "function") c.close();
-				else await c.store?.close?.();
-			} catch {}
-		}
+		for (const d of this.#owned) await closeDisk(d);
 	}
 
 	/** @internal Console output from the kernel. */
@@ -1267,6 +1271,10 @@ export async function createKernelOn(platform: Platform, opts: CreateKernelOptio
 	const owned = built.disks.filter((d) => !items.includes(d));
 	if (distro?.owned) owned.push(distro.disk);
 	const disks = distro ? [distro.disk, ...built.disks] : built.disks;
+	if (disks.length > MAX_DEVS) {
+		await Promise.all(owned.map(closeDisk));
+		throw new BootError("boot", `disks: ${disks.length} disks${distro ? " (the distro image included)" : ""}, and the kernel takes at most ${MAX_DEVS}`);
+	}
 	const cmdline = (opts.cmdline ?? (initrdBytes === undefined && bundled.initrd && bundled.cmdline ? bundled.cmdline
 		: disks.length && !initrd ? "console=hvc0 root=/dev/wda rw" : "console=hvc0 rdinit=/init"))
 		+ (opts.aslr ? " kw.aslr=1" : "");

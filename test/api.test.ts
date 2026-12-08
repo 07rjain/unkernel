@@ -501,6 +501,40 @@ console.log(stdout.trim());
 		}));
 	});
 
+	test("more disks than the kernel takes (16) is a BootError, inline and in a worker; 16 boot", async (t) => {
+		const dir = mkdtempSync(path.join(tmpdir(), "kw-disks-"));
+		t.after(() => rmSync(dir, { recursive: true, force: true }));
+		const file = path.join(dir, "d.img");
+		writeFileSync(file, new Uint8Array(1 << 16));
+		const closed: number[] = [];
+		const stub = (i: number) => ({ size: 1 << 16, readOnly: true, read: () => {}, close: () => { closed.push(i); } }) as unknown as import("../js/node.ts").BlockDevice;
+		const tooMany = /disks: 17 disks, and the kernel takes at most 16/;
+		await Promise.all([
+			assert.rejects(createKernel({ kernel: testKernel, disks: Array.from({ length: 17 }, (_, i) => stub(i)), log: () => {} }),
+				(e: Error) => e.name === "BootError" && tooMany.test(e.message)),
+			assert.rejects(createKernel({ kernel: testKernel, worker: true, disks: Array.from({ length: 17 }, () => ({ kind: "file" as const, path: file, readOnly: true })), log: () => {} }),
+				(e: Error) => e.name === "BootError" && tooMany.test(e.message)),
+		]);
+		assert.deepEqual(closed, [], "the caller's own disks are left open");
+		const vm = await boot(t, { disks: Array.from({ length: 16 }, () => ({ kind: "file" as const, path: file, readOnly: true })), log: () => {} });
+		const { stdout } = await vm.exec("sh", ["-c", "ls /sys/block | grep -c '^wd'"]);
+		assert.equal(stdout.trim(), "16");
+	});
+
+	test("more disks than the kernel takes closes the disks built from specs, a store-backed one through its store", async () => {
+		const [{ createKernelOn }, { nodePlatform }, { nodeDevices }, { extendDevices }] = await Promise.all([
+			import("../js/core/instance.ts"), import("../js/node/platform.ts"), import("../js/node/devices.ts"), import("../js/core/devices.ts")]);
+		const closed: string[] = [];
+		const disk = (name: string, own: "close" | "store") => ({ size: 1 << 16, readOnly: true, read: () => {},
+			...(own === "close" ? { close: () => { closed.push(name); } } : { store: { close: async () => { closed.push(name); } } }) }) as unknown as import("../js/node.ts").BlockDevice;
+		const devices = extendDevices(nodeDevices, { disks: { stub: (s: { name: string; own: "close" | "store" }) => disk(s.name, s.own) } });
+		const platform = { ...nodePlatform(new URL(`file://${kernelFile}`)), devices };
+		const specs = Array.from({ length: 17 }, (_, i) => ({ kind: "stub", name: `d${i}`, own: i % 2 ? "store" : "close" }) as unknown as import("../js/node.ts").DiskSpec);
+		await assert.rejects(createKernelOn(platform, { kernel: testKernel, disks: specs, log: () => {} }),
+			(e: Error) => e.name === "BootError" && /disks: 17 disks, and the kernel takes at most 16/.test(e.message));
+		assert.deepEqual(closed.sort(), specs.map((_, i) => `d${i}`).sort());
+	});
+
 	test("worker mode rejects device objects (naming the spec instead)", async (t) => {
 		const disk = { size: 1 << 20, read: () => {} } as unknown as import("../js/node.ts").BlockDevice;
 		await assert.rejects(createKernel({ worker: true, disks: [{ kind: "file", path: "/nonexistent" }, disk] }), (e: Error) =>
