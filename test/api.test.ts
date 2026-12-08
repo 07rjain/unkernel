@@ -19,7 +19,7 @@
 // suite marked "one kernel" boots once and runs its tests in order on it.
 import test, { after, before, describe } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import { createServer } from "node:http";
@@ -356,6 +356,31 @@ console.log(stdout.trim());
 			timeout: 120_000, env: { ...process.env, KERNEL: testKernel ?? "" },
 		});
 		assert.equal(stdout.trim(), String(cpus));
+	});
+
+	// The CLI's {suspend=FILE} stops the machine only once FILE is written, and replaces FILE
+	// as a whole: a file it cannot write leaves the guest running and the input going on.
+	test("CLI {suspend=FILE}: stops after the file is written, and runs on when it cannot be", async (t) => {
+		const dir = mkdtempSync(path.join(tmpdir(), "unkernel-cli-suspend-"));
+		t.after(() => rmSync(dir, { recursive: true, force: true }));
+		const cli = fileURLToPath(new URL(process.env.UNKERNEL_DIST ? "../dist/cli.mjs" : "../js/cli.ts", import.meta.url));
+		const run = (file: string) => promisify(execFile)(process.execPath, [cli, "--distro", "none", "--timeout", "120",
+			...(testKernel ? ["--kernel", testKernel] : []),
+			"--input", `echo one-$((1+1))\\n{8}{suspend=${file}}{2}echo two-$((2+2))\\n{2}poweroff -f\\n`],
+		{ timeout: 150_000 }).then(({ stdout, stderr }) => ({ code: 0, stdout, stderr }),
+			(e: { code?: number; stdout?: string; stderr?: string }) => ({ code: e.code, stdout: e.stdout ?? "", stderr: e.stderr ?? "" }));
+		const file = path.join(dir, "vm.snap");
+		writeFileSync(file, "an older snapshot");
+		const [saved, unsaved] = await Promise.all([run(file), run(path.join(dir, "missing", "vm.snap"))]);
+		assert.equal(saved.code, 0, saved.stderr);
+		assert.match(saved.stderr, /kernel exited: stopped after a snapshot/, saved.stderr);
+		assert.doesNotMatch(saved.stdout, /two-4/, "nothing runs after the suspend");
+		assert.ok(sdk.decodeSnapshot(new Uint8Array(readFileSync(file))).memory.byteLength > 0, "the snapshot replaced the older file");
+		assert.deepEqual(readdirSync(dir), ["vm.snap"], "no temporary file is left");
+		assert.equal(unsaved.code, 0, unsaved.stderr);
+		assert.match(unsaved.stderr, /snapshot failed: snapshot: not committed \(ENOENT[^\n]*the kernel runs on/, unsaved.stderr);
+		assert.match(unsaved.stdout, /two-4/, "the guest runs on and the input goes on");
+		assert.match(unsaved.stderr, /reboot: Power down|kernel exited: (halt|power off)/, unsaved.stderr);
 	});
 
 	test("worker mode: the kernel from a relative path, bytes or a Module; an initrd from bytes", async (t) => {
