@@ -651,6 +651,64 @@ test("snapshots: FileDisk keeps its write generation in a sidecar file once a sn
 	}
 });
 
+test("HttpBase keeps a range only if its Content-Range is the interval it asked for", async (t) => {
+	// A 10-byte image (byte i is i + 1) in chunks of 4. `lie` makes the server
+	// answer with another interval of the same length and the right total size.
+	const img = Uint8Array.from({ length: 10 }, (_, i) => i + 1);
+	let lie: string | undefined, short = false, etag: string | undefined = '"disk"';
+	const asked: string[] = [];
+	t.mock.method(globalThis, "fetch", async (_url: string, init?: RequestInit) => {
+		const range = new Headers(init?.headers).get("range")!;
+		asked.push(range);
+		const [s, e] = /bytes=(\d+)-(\d+)/.exec(range)!.slice(1).map(Number) as [number, number];
+		const cr = lie ?? `bytes ${s}-${Math.min(e, img.length - 1)}/${img.length}`;
+		const [rs, re] = /(\d+)-(\d+)/.exec(cr)!.slice(1).map(Number) as [number, number];
+		const body = img.slice(rs, re + 1 - (short ? 1 : 0));
+		return new Response(body, { status: 206, headers: { "content-range": cr, ...(etag && { etag }) } });
+	});
+	const url = "https://example.invalid/disk";
+	const open = (o: Parameters<typeof HttpBase.open>[1] = {}) => HttpBase.open(url, { chunkSize: 4, readAhead: false, log: () => {}, ...o });
+
+	lie = "bytes 4-7/10"; // asked for chunk 0
+	await assert.rejects(open({ strict: true }), /range 0-3: HTTP 206, Content-Range bytes 4-7\/10/);
+	lie = undefined;
+
+	// A body shorter than its Content-Range opens, but chunk 0 is read again.
+	short = true;
+	const s = await open({ strict: true });
+	short = false;
+	assert.equal(s.chunks.has(0), false);
+	assert.deepEqual(await s.read(0, 4), img.subarray(0, 4));
+
+	// Lazy reads: chunk 0 given for chunk 1 fails the read and is not kept.
+	lie = "bytes 0-3/10";
+	await assert.rejects(async () => s.read(4, 4), /range 4-7/);
+	assert.equal(s.chunks.has(1), false);
+	lie = undefined;
+	assert.deepEqual(await s.read(4, 4), img.subarray(4, 8));
+	// A response without the validator is still taken, as before; the last chunk ends at EOF.
+	etag = undefined;
+	assert.deepEqual(await s.read(8, 2), img.subarray(8, 10));
+	assert.equal(asked.at(-1), "bytes=8-9");
+
+	// Also without strict or a validator (no check at all before).
+	const n = await open();
+	lie = "bytes 0-3/10";
+	await assert.rejects(async () => n.read(4, 4), /range 4-7/);
+	lie = undefined;
+	assert.deepEqual(await n.read(4, 4), img.subarray(4, 8));
+
+	// The prefetch: a misplaced range is dropped, and the read goes lazily.
+	etag = '"disk"';
+	lie = "bytes 0-3/10"; // right for open()'s chunk 0, wrong for the prefetch's 4-7
+	const p = await open({ prefetch: 8 });
+	await settled(p);
+	lie = undefined;
+	assert.equal(p.stats.prefetchState, "failed");
+	assert.equal(p.chunks.has(1), false);
+	assert.deepEqual(await p.read(4, 4), img.subarray(4, 8));
+});
+
 // HttpBase read-ahead (HttpBaseOptions.readAhead), against a local server
 // that answers single Range requests from a pattern image and records them.
 const KiB = 1024, CS = 256 * KiB;
