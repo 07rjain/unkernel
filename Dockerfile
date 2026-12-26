@@ -41,6 +41,7 @@ RUN pnpm install --frozen-lockfile
 
 # Copy only the files needed to build the web bundle.
 COPY THIRD-PARTY.md ./
+COPY assets ./assets
 COPY include/kw_emu.h ./include/kw_emu.h
 COPY guest/tools ./guest/tools
 COPY kernel/tools ./kernel/tools
