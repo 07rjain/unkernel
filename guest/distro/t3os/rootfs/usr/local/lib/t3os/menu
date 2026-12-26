@@ -1,0 +1,24 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (C) 2026 unkernel contributors
+# Official T3OS Openbox pipe menu adapted for unkernel: live agent spaces (when
+# t3os-spaced is active) plus T3 Code (Chromium), Browser (Chromium), Terminal,
+# and T3OS Doctor.
+
+set -euo pipefail
+
+echo '<openbox_pipe_menu>'
+echo '  <separator label="T3OS"/>'
+echo '  <item label="T3 Code (Chromium)"><action name="Execute"><command>/usr/local/bin/t3os-code-browser</command></action></item>'
+echo '  <item label="Browser (Chromium)"><action name="Execute"><command>gtk-launch t3os-chrome</command></action></item>'
+echo '  <item label="Terminal"><action name="Execute"><command>env LANG=C.UTF-8 xterm -u8 -T t3os -e bash -l</command></action></item>'
+echo '  <item label="T3OS Doctor"><action name="Execute"><command>env LANG=C.UTF-8 xterm -u8 -T "t3os doctor" -e "t3os-doctor; echo; exec bash -l"</command></action></item>'
+if spaces=$(/usr/local/bin/t3os-space list 2>/dev/null) && [ -n "$spaces" ]; then
+	echo '  <separator label="Agent screens"/>'
+	while IFS=$'\t' read -r n _ _ label; do
+		[ -n "$n" ] || continue
+		safe=$(printf '%s' "$label" | sed 's/&/\&amp;/g; s/</\&lt;/g; s/>/\&gt;/g; s/"/\&quot;/g')
+		echo "  <item label=\"$n  $safe\"><action name=\"Execute\"><command>t3os-space view $n</command></action></item>"
+	done <<< "$spaces"
+fi
+echo '</openbox_pipe_menu>'

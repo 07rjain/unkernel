@@ -375,6 +375,8 @@ export interface Config {
 	jit: boolean;
 	/** A display, /dev/fb0 (on unless ?display=0). */
 	display: boolean;
+	/** Auto-launch the native T3OS X11 desktop (Openbox + tint2) fullscreen on boot (?native=0 disables). */
+	nativeDesktop: boolean;
 	/** A sound card, played with Web Audio (on unless ?sound=0). */
 	sound: boolean;
 	/** Capture on the sound card from the microphone (on unless ?mic=0; only with the sound card). */
@@ -772,6 +774,7 @@ export function readConfig(search: string = location.search, saved: Record<strin
 		tsHost,
 		jit: params.get("jit") !== "0",
 		display: params.get("display") !== "0",
+		nativeDesktop: distro?.name === "t3os" && params.get("display") !== "0" && url.get("native") !== "0",
 		sound: params.get("sound") !== "0",
 		mic: params.get("mic") !== "0" && params.get("sound") !== "0",
 		cam: params.get("cam") !== "0",

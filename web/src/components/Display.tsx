@@ -49,9 +49,11 @@
 import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent } from "react";
 import { createPortal } from "react-dom";
 import {
-	DISPLAY_WIN, displayHost, displayOpts, evdev, isRotated, localPos, pointerLocked, unturn, useFullscreen, type DisplayUiOptions,
+	DISPLAY_WIN, displayHost, displayOpts, evdev, hideDisplay, isRotated, localPos, offerFullscreen, pointerLocked, toggleFullscreen, unturn, useFullscreen, type DisplayUiOptions,
 } from "../display.ts";
 import { useSize } from "../hooks.ts";
+import { KW } from "../kw.ts";
+import { openPreview } from "../preview.ts";
 import { BTN_LEFT, BTN_MIDDLE, BTN_RIGHT, KernelInstance, domButtonToLinux } from "../sdk.ts";
 import { useStore, type DisplayState, type TouchMode } from "../store.ts";
 import { isVisible, useWm } from "../wm.ts";
@@ -106,8 +108,8 @@ export function Display() {
 	const shown = useWm((s) => { const w = s.windows.find((x) => x.id === DISPLAY_WIN); return !!w && isVisible(w, s); });
 	const live = !!opts && d.attached && win;
 	const rot = live && isRotated(ap.w, ap.h);
-	const covering = live && shown && !!opts?.touch && (rot || full);
-	const turned = covering && rot;
+	const covering = live && shown && (d.cover || (!!opts?.touch && (rot || full)));
+	const turned = covering && rot && !d.cover;
 	// The content's place: the page-covering layer, or the window's body (which mounts it at first, and takes it back: Window.tsx adoptContent()).
 	useLayoutEffect(() => {
 		if (covering) { if (cover && host.parentElement !== cover) cover.appendChild(host); }
@@ -144,10 +146,79 @@ function Content({ opts, host, d, shown, turned, covering, portrait, pads }: {
 		<>
 			<Backdrop />
 			<Picture opts={opts} aw={box.w} ah={box.h} rot={turned} live={shown} width={d.width} height={d.height} mouse={d.mouse} tablet={d.tablet} touchMode={d.touchMode} />
+			{d.cover && covering && <NativeDesktopHud opts={opts} />}
 			{opts.touch && (
 				<Pad opts={opts} rot={turned} covering={covering} portrait={portrait} rotate={d.rotate} layout={d.layout} tablet={d.tablet} touchMode={d.touchMode} controls={d.controls} pads={pads} />
 			)}
 		</>
+	);
+}
+
+// ---- native desktop HUD -------------------------------------------------------
+// Compact floating pill over fullscreen native T3OS desktop: lets the user jump
+// to the fast host Browser Preview of T3 Code, switch to unkernel's host UI
+// (Terminal / Dock / Settings), or toggle browser native fullscreen.
+function NativeDesktopHud({ opts }: { opts: DisplayUiOptions }) {
+	const full = useFullscreen();
+	const openFastT3Code = async () => {
+		let path = "/";
+		try {
+			const vm = opts.vm();
+			if (vm) {
+				const r = await vm.exec("/bin/sh", ["-c",
+					"(t3 pair --port 3773 2>/dev/null || t3 pair 2>/dev/null || cat /tmp/t3code.log 2>/dev/null) | grep -Eo '/pair[^[:space:]\"'\'']+' | tail -n 1"]);
+				const p = r.stdout.trim();
+				if (p.startsWith("/pair")) path = p;
+			}
+		} catch {}
+		hideDisplay();
+		openPreview(3773, path);
+	};
+	const onFs = async () => {
+		const msg = await toggleFullscreen();
+		if (msg) KW.ui?.toast(msg);
+	};
+	return (
+		<div
+			id="t3os-hud"
+			className="absolute right-2 bottom-9 z-20 flex items-center gap-1 rounded-full border border-white/15 bg-[#100f12]/85 px-1.5 py-1 text-[11px] font-medium text-white/85 shadow-lg backdrop-blur-md opacity-55 transition-opacity hover:opacity-100 focus-within:opacity-100"
+			onPointerDown={(e) => e.stopPropagation()}
+			onMouseDown={(e) => e.stopPropagation()}
+		>
+			<button
+				id="t3os-hud-preview"
+				type="button"
+				title="Open T3 Code in the fast host Browser Preview (fallback to in-guest Chromium)"
+				className="cursor-pointer rounded-full px-2 py-0.5 text-white/90 hover:bg-[#e07a9f]/25 hover:text-white"
+				onClick={() => { void openFastT3Code(); }}
+			>
+				T3 Code (Fast)
+			</button>
+			<span className="h-3 w-px bg-white/15" />
+			<button
+				id="t3os-hud-host"
+				type="button"
+				title="Switch to unkernel desktop (Terminal, Dock, Settings). Click Display or press Ctrl-A d to return."
+				className="cursor-pointer rounded-full px-2 py-0.5 text-white/80 hover:bg-white/15 hover:text-white"
+				onClick={() => hideDisplay()}
+			>
+				Host UI
+			</button>
+			{offerFullscreen() && (
+				<>
+					<span className="h-3 w-px bg-white/15" />
+					<button
+						id="t3os-hud-fs"
+						type="button"
+						title={full ? "Exit browser fullscreen" : "Enter browser fullscreen"}
+						className="cursor-pointer rounded-full px-1.5 py-0.5 text-white/80 hover:bg-white/15 hover:text-white"
+						onClick={() => { void onFs(); }}
+					>
+						{full ? "⤢" : "⛶"}
+					</button>
+				</>
+			)}
+		</div>
 	);
 }
 

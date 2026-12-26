@@ -1,0 +1,27 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (C) 2026 unkernel contributors
+# T3OS arm64 browser launcher: wraps native arm64 Chromium as `google-chrome`
+# so official T3OS desktop entries, menus, and agent scripts work out of the box.
+
+set -eu
+
+EXTRA="--no-first-run --no-default-browser-check --disable-background-networking --disable-dev-shm-usage --force-dark-mode --password-store=basic"
+
+# In unkernel's Linux-in-Wasm guest, setuid chrome-sandbox is unavailable and
+# user-namespace sandboxing can fail under emulators; fall back cleanly if needed.
+if ! unshare -Ur true >/dev/null 2>&1; then
+	EXTRA="$EXTRA --no-sandbox"
+fi
+
+if [ -n "${DISPLAY:-}" ] && [ -z "${WAYLAND_DISPLAY:-}" ]; then
+	EXTRA="$EXTRA --ozone-platform=x11"
+fi
+
+case " $*" in
+	*" --headless"* | *" --window-"* | *" --start-"* | *" --kiosk"*) ;;
+	*) [ -z "${DISPLAY:-}" ] || EXTRA="$EXTRA --start-maximized" ;;
+esac
+
+# shellcheck disable=SC2086
+exec /usr/bin/chromium $EXTRA "$@"

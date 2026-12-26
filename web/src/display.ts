@@ -186,17 +186,20 @@ function openGeom(area: { w: number; h: number }): Geom & { maximized: boolean }
 
 /** The page's size, turned when the content would be drawn rotated over it; null when it would not cover the page. */
 function coverSize(): { w: number; h: number } | null {
-	if (!current?.touch) return null;
 	const app = appEl();
 	const w = app?.clientWidth ?? innerWidth, h = app?.clientHeight ?? innerHeight;
+	if (ui$().get().display.cover) return { w, h };
+	if (!current?.touch) return null;
 	if (isRotated(w, h)) return { w: h, h: w };
 	return fsElement() ? { w, h } : null;
 }
 
 /** The content box the window would have if it opened now (shown and focused). */
 function predicted(): { w: number; h: number } {
+	const cov = coverSize();
+	if (cov) return cov;
 	const s = wm$.get(), area = areaOf(s);
-	if (s.compact) return coverSize() ?? { w: area.w, h: area.h - stripH() };
+	if (s.compact) return { w: area.w, h: area.h - stripH() };
 	const g = openGeom(area);
 	if (g.maximized) return { w: area.w, h: area.h - titleH() };
 	return { w: Math.min(g.w, area.w) - 2 * BORDER, h: Math.min(g.h, area.h) - titleH() - 2 * BORDER };
@@ -243,6 +246,12 @@ export function setControls(controls: boolean): void {
 export function setPadLayout(layout: PadLayout): void {
 	store("padLayout", layout);
 	ui$().set((s) => ({ display: { ...s.display, layout } }));
+}
+
+/** Toggle fullscreen viewport cover for the guest display (e.g. native T3OS X11 desktop). */
+export function setDisplayCover(cover: boolean): void {
+	ui$().set((s) => ({ display: { ...s.display, cover } }));
+	offerSize();
 }
 
 // ---- full screen ------------------------------------------------------------

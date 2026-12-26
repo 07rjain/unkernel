@@ -1,0 +1,106 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (C) 2026 unkernel contributors
+# Start the native T3OS X11 desktop session on unkernel's display (/dev/dri/card0
+# with modesetting+glamor, or /dev/fb0 fallback): Xorg :0, Openbox with the
+# official t3os theme, /usr/local/lib/t3os/panel main (wallpaper + tint2 bar),
+# DRM resize follower, background `t3 serve`, and an xterm in ~/Code.
+
+set -euo pipefail
+
+# Already running?
+if [ -S /tmp/.X11-unix/X0 ] && pgrep -u "$(id -u)" -x openbox >/dev/null 2>&1; then
+	exit 0
+fi
+
+export DISPLAY=:0
+export LANG=C.UTF-8
+export LC_ALL=C.UTF-8
+export XDG_SESSION_TYPE=x11
+export GDK_BACKEND=x11
+export QT_QPA_PLATFORM=xcb
+export SDL_VIDEODRIVER=x11
+unset WAYLAND_DISPLAY
+
+# Wait briefly for /dev/dri/card0 (virtio-gpu) before falling back to /dev/fb0.
+if [ ! -S /tmp/.X11-unix/X0 ]; then
+	XCFG=""
+	if [ -c /dev/dri/card0 ]; then
+		XCFG="-config kw-kms.conf"
+	fi
+	# shellcheck disable=SC2086
+	sudo sh -c "nohup Xorg :0 $XCFG -nolisten tcp >/tmp/Xorg.t3os.out 2>&1 </dev/null &"
+	i=0
+	while [ ! -S /tmp/.X11-unix/X0 ]; do
+		i=$((i + 1))
+		if [ "$i" -gt 120 ]; then
+			echo "t3os-desktop: Xorg did not start (/tmp/Xorg.t3os.out)" >&2
+			exit 1
+		fi
+		sleep 0.25
+	done
+fi
+
+# Merge dark T3OS XTerm colors synchronously before any X client starts.
+xrdb -nocpp -merge /etc/xdg/t3os/Xresources 2>/dev/null || true
+
+# Start a session D-Bus for Chromium and GTK apps.
+if [ -z "${DBUS_SESSION_BUS_ADDRESS:-}" ] && command -v dbus-launch >/dev/null 2>&1; then
+	eval "$(dbus-launch --sh-syntax)"
+	export DBUS_SESSION_BUS_ADDRESS DBUS_SESSION_BUS_PID
+fi
+
+# Follow browser viewport resizes (DRM hotplug uevents -> xrandr --auto).
+if [ -c /dev/dri/card0 ] && ! pgrep -f 't3os-drm-follow' >/dev/null 2>&1; then
+	perl -MSocket -e '
+		$0 = "t3os-drm-follow";
+		socket(my $s, 16, SOCK_DGRAM, 15) or exit 0;
+		bind($s, pack("S S L L", 16, 0, 0, 1)) or exit 0;
+		while (defined recv($s, my $m, 8192, 0)) {
+			my %e = map { split /=/, $_, 2 } grep { /=/ } split /\0/, $m;
+			next unless ($e{SUBSYSTEM} // "") eq "drm" && ($e{HOTPLUG} // "") eq "1";
+			for my $o (map { /^(\S+) connected/ ? $1 : () } `xrandr`) {
+				system("xrandr", "--output", $o, "--auto");
+			}
+		}
+	' >/dev/null 2>&1 </dev/null &
+fi
+
+# Openbox with the official T3OS theme and keybindings (Super+A -> t3os menu).
+if ! pgrep -u "$(id -u)" -x openbox >/dev/null 2>&1; then
+	nohup /usr/bin/openbox --config-file /etc/xdg/t3os/openbox-rc.xml >/tmp/t3os-openbox.log 2>&1 </dev/null &
+	for _ in $(seq 1 40); do
+		xprop -root _NET_SUPPORTING_WM_CHECK 2>/dev/null | grep -q 'window id' && break
+		sleep 0.15
+	done
+fi
+
+# Paint the cached T3OS wallpaper immediately, then start the bottom tint2 bar.
+if [ -s "$HOME/.cache/t3os/main.png" ]; then
+	feh --no-fehbg --bg-fill "$HOME/.cache/t3os/main.png" 2>/dev/null || true
+fi
+if ! pgrep -u "$(id -u)" -x tint2 >/dev/null 2>&1; then
+	nohup /usr/local/lib/t3os/panel main >/tmp/t3os-panel.log 2>&1 </dev/null &
+fi
+
+# Start T3 Code server in the background so both Chromium and Fast Preview are ready.
+mkdir -p "$HOME/Code"
+if ! pgrep -u "$(id -u)" -f 't3 serve' >/dev/null 2>&1; then
+	(
+		cd "$HOME/Code"
+		nohup /usr/local/bin/t3 serve --port 3773 --host 127.0.0.1 --no-browser >/tmp/t3code.log 2>&1 </dev/null &
+	)
+fi
+
+# Launch a dark UTF-8 T3OS xterm so the desktop is immediately interactive.
+if ! pgrep -u "$(id -u)" -x xterm >/dev/null 2>&1; then
+	(
+		cd "$HOME/Code"
+		nohup xterm -u8 -T "t3os" -geometry 96x26+64+64 -e bash -lc '
+			printf "\033[95m%s\033[0m  (\033[90mUbuntu 26.04.1 LTS arm64 · Linux %s\033[0m)\n" "$(/usr/local/lib/t3os/release 2>/dev/null || echo t3os)" "$(uname -r)"
+			printf "\033[90mClick \033[97mt3os\033[90m in the bottom bar (or press Super+A) for T3 Code, Chromium, Terminal, and Doctor.\033[0m\n"
+			printf "\033[90mOr use the bottom-right pill for Fast T3 Code Preview / Host UI.\033[0m\n\n"
+			exec bash -l
+		' >/tmp/t3os-xterm.log 2>&1 </dev/null &
+	)
+fi

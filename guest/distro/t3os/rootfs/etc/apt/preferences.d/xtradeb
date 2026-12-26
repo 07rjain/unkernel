@@ -1,0 +1,11 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (C) 2026 unkernel contributors
+# Restrict XtraDeb PPA strictly to Chromium packages so Ubuntu base packages stay canonical.
+
+Package: *
+Pin: release o=LP-PPA-xtradeb-apps
+Pin-Priority: 100
+
+Package: chromium chromium-*
+Pin: release o=LP-PPA-xtradeb-apps
+Pin-Priority: 500

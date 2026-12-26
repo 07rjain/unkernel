@@ -1,0 +1,41 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (C) 2026 unkernel contributors
+# Ensure `t3 serve` is running on 127.0.0.1:3773 and open it in ARM64 Chromium
+# inside the native T3OS X11 desktop.
+
+set -euo pipefail
+
+export DISPLAY="${DISPLAY:-:0}"
+export LANG=C.UTF-8
+export LC_ALL=C.UTF-8
+unset WAYLAND_DISPLAY
+LOG=/tmp/t3code.log
+URL="http://127.0.0.1:3773/"
+
+if ! curl -s -o /dev/null --max-time 1 "$URL" 2>/dev/null; then
+	mkdir -p "$HOME/Code"
+	(
+		cd "$HOME/Code"
+		nohup /usr/local/bin/t3 serve --port 3773 --host 127.0.0.1 --no-browser >"$LOG" 2>&1 </dev/null &
+	)
+	for _ in $(seq 1 90); do
+		code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 1 "$URL" 2>/dev/null || echo 000)
+		[ "$code" != "000" ] && [ "$code" != "503" ] && break
+		sleep 0.5
+	done
+fi
+
+# Generate a fresh one-time pairing URL via `t3 pair` (or reuse one from the log).
+pair_url=$(/usr/local/bin/t3 pair --port 3773 2>/dev/null | grep -Eo 'http://127\.0\.0\.1:3773/pair[^[:space:]]+' | tail -n 1 || true)
+if [ -z "$pair_url" ]; then
+	pair_url=$(/usr/local/bin/t3 pair 2>/dev/null | grep -Eo 'http://127\.0\.0\.1:3773/pair[^[:space:]]+' | tail -n 1 || true)
+fi
+if [ -z "$pair_url" ] && [ -r "$LOG" ]; then
+	pair_url=$(grep -Eo 'http://127\.0\.0\.1:3773/pair[^[:space:]]+' "$LOG" | tail -n 1 || true)
+fi
+if [ -n "$pair_url" ]; then
+	URL="$pair_url"
+fi
+
+exec /usr/local/bin/google-chrome "$URL"

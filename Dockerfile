@@ -5,7 +5,7 @@
 FROM node:24-bookworm-slim AS builder
 
 ARG T3OS_ASSETS_REPO=07rjain/unkernel
-ARG T3OS_ASSETS_TAG=t3os-assets-v0.0.5
+ARG T3OS_ASSETS_TAG=t3os-assets-v0.0.5-desktop
 
 RUN apt-get update \
 	&& apt-get install -y --no-install-recommends ca-certificates curl \
@@ -15,7 +15,7 @@ RUN apt-get update \
 WORKDIR /src
 
 # Download and verify prebuilt kernel, GPU wasm, and T3OS distro image in a
-# dedicated cached layer so code-only rebuilds never re-fetch the 279 MiB image.
+# dedicated cached layer so code-only rebuilds never re-fetch the 634 MiB image.
 RUN set -eu; \
 	base="https://github.com/${T3OS_ASSETS_REPO}/releases/download/${T3OS_ASSETS_TAG}"; \
 	mkdir -p vendor/build/bundle vendor/build/distro vendor/build/gl-wasm vendor/build/vk; \
@@ -27,8 +27,8 @@ RUN set -eu; \
 	curl -fsSL --retry 3 "$base/kwvk-naga.wasm" -o vendor/build/vk/kwvk-naga.wasm; \
 	sha256sum -c <<'EOF'
 afc466ff6a95373c20806ca3f78def37481f80556c396cddfec0cf6cd9e80fae  vendor/build/bundle/unkernel.wasm
-d1aaf03bd2332cce2dca7c5909683cc2551ba469886593a1442dfbc1c825c2b1  vendor/build/distro/t3os.erofs
-1cb5b9624ef0f1aa11d049e9389e477047656633fea290c6263896996400e25d  vendor/build/distro/distros.json
+a4c8ac2a05b1724030a3aef57d864169d89e173486fdfced98dc4a02075646b7  vendor/build/distro/t3os.erofs
+4cf57b475c37e6af9a75683d757b643a2c7d1d6001c83a87d482b221fcb7c81b  vendor/build/distro/distros.json
 ab244c6bbd34b22a36a3042b01acb92412d109ef7f6ca61c41abc1b2d8276115  vendor/build/gl-wasm/virgl.mjs
 8d0fa5ff9ac7c9360f82fd3d88b530e2d9510076d0d6fef0a7ff2cb344d35979  vendor/build/gl-wasm/virgl.wasm
 03231fb0ca6ce2214b9152739e6589c7713c6c2dba1f1226d0fb974ca8731f63  vendor/build/vk/kwvk-naga.wasm

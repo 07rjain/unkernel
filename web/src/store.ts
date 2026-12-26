@@ -44,6 +44,8 @@ export interface DisplayState {
 	touchMode: TouchMode;
 	/** Touch devices: the stick and buttons are shown (off for a demo or a desktop; kept in localStorage). */
 	controls: boolean;
+	/** Cover the entire browser viewport with the guest display (e.g. native T3OS X11 desktop). */
+	cover: boolean;
 }
 
 /** A Wayland app's window (wayland.ts), as wland lists it. */

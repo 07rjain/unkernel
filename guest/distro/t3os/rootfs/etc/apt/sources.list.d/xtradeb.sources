@@ -1,0 +1,9 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (C) 2026 unkernel contributors
+# XtraDeb Apps PPA for native Ubuntu 26.04 (Resolute) arm64 Chromium (no snap).
+
+Types: deb
+URIs: https://ppa.launchpadcontent.net/xtradeb/apps/ubuntu
+Suites: resolute
+Components: main
+Signed-By: /etc/apt/keyrings/xtradeb.asc

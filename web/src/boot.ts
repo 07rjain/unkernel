@@ -677,6 +677,14 @@ export function start(): void {
 	KW.ready = () => guestReady;
 	// ?showcase: the scripted tour of the demos (launcher.ts).
 	void guestReady.then(showcaseFromUrl, () => {});
+	// Native T3OS X11 desktop (Openbox + tint2 + xterm + background t3 serve):
+	// auto-launched into fullscreen #fb-cover unless ?native=0 or ?display=0.
+	if (cfg.nativeDesktop) {
+		void guestReady.then((v) => {
+			ui.hostLog("[host] starting native T3OS X11 desktop (/usr/local/bin/t3os-desktop)");
+			return v.exec("/bin/sh", ["-c", "setsid /usr/local/bin/t3os-desktop >/tmp/t3os-desktop.log 2>&1 </dev/null &"]);
+		}, () => {});
+	}
 	// Fresh apk indexes, fetched by the page over Wisp and pushed in once user space runs (apk.ts).
 	if (cfg.net && alpine) void guestReady.then((vm) => prefetchApkIndexes(vm, { servers: cfg.wisp, log: (m) => ui.log(m, "h") }), () => {});
 	// What the base booted (/run/kw-base: the image id, the upper layer), for the

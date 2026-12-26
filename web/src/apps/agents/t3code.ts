@@ -16,6 +16,11 @@ if ! command -v t3 >/dev/null 2>&1; then
 	export PATH="$HOME/.local/bin:$PATH"
 fi
 echo "Starting T3 Code server on http://127.0.0.1:3773 (first run runs SQLite migrations)..."
+if curl -s -o /dev/null --max-time 1 http://127.0.0.1:3773/ 2>/dev/null; then
+	echo "T3 Code server is already running on http://127.0.0.1:3773."
+	[ -r /tmp/t3code.log ] && cat /tmp/t3code.log
+	exec tail -f /tmp/t3code.log
+fi
 cd "$HOME/Code"
 exec t3 serve --port 3773 --host 127.0.0.1 --no-browser
 `;
