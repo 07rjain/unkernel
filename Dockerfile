@@ -42,8 +42,8 @@ RUN pnpm install --frozen-lockfile
 # Copy only the files needed to build the web bundle.
 COPY THIRD-PARTY.md ./
 COPY include/kw_emu.h ./include/kw_emu.h
-COPY guest/tools/distros-json.mjs ./guest/tools/distros-json.mjs
-COPY kernel/tools/bundle.mjs ./kernel/tools/bundle.mjs
+COPY guest/tools ./guest/tools
+COPY kernel/tools ./kernel/tools
 COPY js ./js
 COPY web ./web
 
