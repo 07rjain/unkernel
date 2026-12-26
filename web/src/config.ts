@@ -258,7 +258,7 @@ export const DEFAULT_ROUTES: Readonly<Record<string, string>> = Object.freeze({
 });
 
 /** The project's source, linked from About and the boot notes. */
-export const REPO = "https://github.com/pithings/unkernel";
+export const REPO = "https://github.com/07rjain/unkernel";
 
 /** The data disk's default size in GiB (the template's), also the smallest. */
 export const DATA_SIZE_DEFAULT = 4;

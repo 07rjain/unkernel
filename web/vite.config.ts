@@ -78,7 +78,7 @@ async function buildInfo(dev: boolean) {
 	return {
 		linux: s.linux,
 		kernel: s.kernel.tag,
-		commit: commit || process.env.VERCEL_GIT_COMMIT_SHA || "",
+		commit: commit || process.env.VERCEL_GIT_COMMIT_SHA || process.env.RAILWAY_GIT_COMMIT_SHA || "",
 		date,
 	};
 }
@@ -100,7 +100,7 @@ const CSS_PACKAGES = ["@fontsource-variable/geist", "@fontsource-variable/geist-
  * repository), then `bundled` and CSS_PACKAGES, each with its license text.
  */
 function licenses(bundled: BundledPackage[]): string {
-	const repo = "https://github.com/pithings/unkernel/blob/main/"; // src/config.ts REPO
+	const repo = "https://github.com/07rjain/unkernel/blob/t3os/"; // src/config.ts REPO
 	const notice = readFileSync(path.join(import.meta.dirname, "../THIRD-PARTY.md"), "utf8")
 		.replace(/^<!--.*-->\n/gm, "")
 		.replace(/\]\((?![a-z]+:)([^)]+)\)/g, (_, p: string) => `](${repo}${p})`);
