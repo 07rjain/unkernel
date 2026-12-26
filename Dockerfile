@@ -39,14 +39,8 @@ COPY package.json pnpm-lock.yaml pnpm-workspace.yaml tsconfig.json ./
 COPY web/package.json web/tsconfig.json ./web/
 RUN pnpm install --frozen-lockfile
 
-# Copy only the files needed to build the web bundle.
-COPY THIRD-PARTY.md ./
-COPY assets ./assets
-COPY include/kw_emu.h ./include/kw_emu.h
-COPY guest/tools ./guest/tools
-COPY kernel/tools ./kernel/tools
-COPY js ./js
-COPY web ./web
+# Copy the repository source (.dockerignore excludes vendor/, node_modules/, .git/).
+COPY . .
 
 # Build the static + Nitro server bundle with the embedded /wisp/ proxy enabled.
 ENV KW_LOCAL=1
