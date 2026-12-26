@@ -22,6 +22,7 @@ import type { AppMeta } from "./apps/types.ts";
 import { PreviewIcon } from "./components/icons.tsx";
 import { Browser } from "./components/Preview.tsx";
 import { hideDisplay } from "./display.ts";
+import { responseSetCookies } from "../../js/core/http.ts";
 import { closeWebSockets, serveWebSockets, type GuestConnector } from "./preview-ws.ts";
 import { createStore } from "./store.ts";
 import { serviceWorker, swSupported } from "./sw.ts";
@@ -61,6 +62,32 @@ let attached: () => void = () => {};
 const attachedP = new Promise<void>((r) => { attached = r; });
 let active = 0;
 const waiting: Array<() => void> = [];
+/** Per-guest-port in-memory cookie jar (never touches host browser cookies; shared with preview WebSockets). */
+const guestCookies = new Map<number, Map<string, string>>();
+
+function guestCookieHeader(port: number): string {
+	const jar = guestCookies.get(port);
+	if (!jar?.size) return "";
+	return [...jar.entries()].map(([k, v]) => `${k}=${v}`).join("; ");
+}
+
+function storeGuestCookies(port: number, list: string[]): void {
+	if (!list.length) return;
+	let jar = guestCookies.get(port);
+	if (!jar) guestCookies.set(port, jar = new Map());
+	for (const raw of list) {
+		const parts = raw.split(";").map((s) => s.trim());
+		const eq = parts[0]?.indexOf("=") ?? -1;
+		if (eq <= 0) continue;
+		const name = parts[0]!.slice(0, eq).trim();
+		const value = parts[0]!.slice(eq + 1).trim();
+		const attrs = parts.slice(1).map((a) => a.toLowerCase());
+		const expired = attrs.some((a) => /^max-age\s*=\s*-?\d+$/.test(a) && Number(a.split("=")[1]) <= 0)
+			|| attrs.some((a) => a.startsWith("expires=") && Date.parse(a.slice(8)) <= Date.now());
+		if (expired || !value) jar.delete(name);
+		else jar.set(name, value);
+	}
+}
 
 /** The preview URL of a guest port on this page's kernel. */
 export const previewUrl = (port: number, path = "/"): string => `/vm/${vmId}/${port}${path}`;
@@ -72,10 +99,10 @@ export const previewUrl = (port: number, path = "/"): string => `/vm/${vmId}/${p
  */
 export function attachPreview(handle: GuestFetcher | null): void {
 	vm = handle;
-	if (!handle) closeWebSockets();
+	if (!handle) { closeWebSockets(); guestCookies.clear(); }
 	if (!handle || vmId) return;
 	vmId = Array.from(crypto.getRandomValues(new Uint8Array(6)), (b) => b.toString(16).padStart(2, "0")).join("");
-	serveWebSockets(vmId, () => vm);
+	serveWebSockets(vmId, () => vm, guestCookieHeader);
 	if (previewSupported()) {
 		navigator.serviceWorker.addEventListener("message", onRelay);
 		navigator.serviceWorker.startMessages(); // this page is not controlled (the scope is /vm/)
@@ -132,6 +159,11 @@ async function serve(r: RelayRequest, port: MessagePort) {
 		headers.set("accept-encoding", "identity"); // a synthesized response is not decoded by the browser
 		const guest = `http://localhost:${r.port}`;
 		if (headers.has("origin")) headers.set("origin", guest); // as the guest's server sees itself (CSRF checks)
+		const jarCookie = guestCookieHeader(r.port);
+		if (jarCookie) {
+			const existing = headers.get("cookie");
+			headers.set("cookie", existing ? `${existing}; ${jarCookie}` : jarCookie);
+		}
 		let res: Response;
 		try {
 			res = await handle.fetch(guest + r.path, { method: r.method, headers, body: r.body, redirect: "manual", signal: abort.signal });
@@ -139,6 +171,7 @@ async function serve(r: RelayRequest, port: MessagePort) {
 			if (!cancelled) port.postMessage({ t: "error", status: 502, message: `Nothing answered on the guest's port ${r.port} (${(e as Error)?.message ?? e}). Is a server listening there?` });
 			return;
 		}
+		storeGuestCookies(r.port, responseSetCookies(res));
 		port.postMessage({ t: "head", status: res.status, statusText: res.statusText, headers: [...res.headers] });
 		const reader = res.body?.getReader();
 		if (reader) {

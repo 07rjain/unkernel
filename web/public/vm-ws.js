@@ -31,6 +31,15 @@
 	if (!vmId || !Native || !(docPort > 0) || typeof BroadcastChannel !== "function" || Native.__kwPreview) return;
 
 	const PREVIEW_RE = /^\/vm\/([A-Za-z0-9_-]{1,64})\/(\d{1,5})(\/.*)?$/;
+	// Strip the /vm/<vmId>/<port> prefix inside the preview iframe before any SPA
+	// router runs, so client-side routers see the guest's real path ("/", "/pair", ...).
+	// vm-sw.js tracks this clientId so fetches keep routing to the guest port.
+	if (window !== window.top) {
+		const m = PREVIEW_RE.exec(location.pathname);
+		if (m && m[1] === vmId && Number(m[2]) === docPort && m[3] !== undefined) {
+			try { history.replaceState(history.state, "", m[3] + location.search + location.hash); } catch {}
+		}
+	}
 	/** The page must take the socket within this, else it fails (no page runs this kernel, or an old one). */
 	const ACCEPT_MS = 5000;
 	const LOCAL = new Set(["localhost", "127.0.0.1", "[::1]"]);

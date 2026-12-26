@@ -44,14 +44,16 @@ type FromDoc =
 
 let chan: BroadcastChannel | null = null;
 let getVm: () => GuestConnector | null = () => null;
+let getCookie: (port: number) => string = () => "";
 const socks = new Map<string, Sock>();
 
 const post = (m: object) => { try { chan?.postMessage(m); } catch { /* closed */ } };
 const wake = (s: Sock) => { const w = s.wake; s.wake = null; w?.(); };
 
 /** Answer the preview documents' WebSockets for this vmId (once per page; preview.ts). */
-export function serveWebSockets(vmId: string, handle: () => GuestConnector | null): void {
+export function serveWebSockets(vmId: string, handle: () => GuestConnector | null, cookieForPort?: (port: number) => string): void {
 	getVm = handle;
+	if (cookieForPort) getCookie = cookieForPort;
 	if (chan || typeof BroadcastChannel !== "function") return;
 	chan = new BroadcastChannel(`kw-vm-${vmId}`);
 	chan.onmessage = (e: MessageEvent<FromDoc | null>) => onDoc(e.data);
@@ -116,11 +118,12 @@ async function open(d: Extract<FromDoc, { t: "ws-open" }>) {
 	navigator.locks?.request(`kw-ws-${id}`, () => drop(s)).catch(() => {});
 
 	const guest = `http://localhost:${d.port}`;
+	const cookie = getCookie(d.port);
 	let ws: GuestWebSocket;
 	try {
 		ws = await websocketOver((port, o) => vm.connect(port, o), `ws://localhost:${d.port}${d.path}`, {
 			protocols: Array.isArray(d.protocols) ? d.protocols.map(String) : [],
-			headers: { origin: guest }, // as the guest's server sees itself (origin checks)
+			headers: { origin: guest, ...(cookie ? { cookie } : {}) }, // as the guest's server sees itself (origin & session cookie)
 			signal: AbortSignal.any([s.abort.signal, AbortSignal.timeout(HANDSHAKE_MS)]),
 		});
 	} catch (e) {

@@ -1,0 +1,18 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (C) 2026 Pooya Parsa <pooya@pi0.io>
+# Minimal hostnamectl shim for tools (like t3) that probe pretty/static
+# hostname on Linux without systemd-hostnamed.
+
+case "${1:-}" in
+--pretty|--static|--transient)
+	hostname
+	;;
+hostname)
+	hostname
+	;;
+*)
+	printf 'Static hostname: %s\nOperating System: Ubuntu 26.04.1 LTS (t3os)\nKernel: Linux %s\nArchitecture: %s\n' \
+		"$(hostname)" "$(uname -r)" "$(uname -m)"
+	;;
+esac

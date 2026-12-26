@@ -1,0 +1,10 @@
+.git
+.zig-cache
+node_modules
+web/node_modules
+web/.output
+web/.vercel
+web/kernel/page
+vendor
+dist
+zig-out

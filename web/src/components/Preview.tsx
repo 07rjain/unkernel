@@ -97,6 +97,8 @@ export function Browser({ id }: { id: string }) {
 			const base = previewUrl(0, "").slice(0, -1); // /vm/<vmId>/
 			const m = l.pathname.startsWith(base) ? /^(\d+)(\/.*)?$/.exec(l.pathname.slice(base.length)) : null;
 			if (m) browserAt(id, Number(m[1]), (m[2] ?? "/") + l.search + l.hash, f.contentDocument?.title ?? "");
+			else if (l.origin === location.origin && !l.pathname.startsWith("/vm/"))
+				browserAt(id, here.port, l.pathname + l.search + l.hash, f.contentDocument?.title ?? "");
 		} catch { /* not reachable: another origin */ }
 	};
 	const onLoad = () => {
@@ -112,7 +114,11 @@ export function Browser({ id }: { id: string }) {
 	};
 	const reload = () => {
 		setLoading(true);
-		try { frame.current!.contentWindow!.location.reload(); } catch { browserReload(id); }
+		try {
+			const l = frame.current!.contentWindow!.location;
+			if (l.pathname.startsWith("/vm/")) l.reload();
+			else browserReload(id);
+		} catch { browserReload(id); }
 	};
 	const submit = (e: FormEvent) => {
 		e.preventDefault();

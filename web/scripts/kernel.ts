@@ -202,8 +202,9 @@ const mib = (n: number) => `${(n / 1048576).toFixed(1)} MiB`;
 const rel = (f: string) => { const r = path.relative(ROOT, f); return r.startsWith("..") ? f : r || "."; };
 const isFile = async (f: string) => { try { return (await stat(f)).isFile(); } catch { return false; } };
 export const banner = (bytes: Uint8Array) => /Linux version (\S+)/.exec(Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString("latin1"))?.[1] ?? "";
-/** Debian first (the default), then by name. */
-const byName = (a: { name: string }, b: { name: string }) => (a.name === "debian" ? -1 : b.name === "debian" ? 1 : a.name.localeCompare(b.name));
+/** T3OS first when present, then Debian, then by name. */
+const DISTRO_ORDER = (name: string) => (name === "t3os" ? 0 : name === "debian" ? 1 : 2);
+const byName = (a: { name: string }, b: { name: string }) => DISTRO_ORDER(a.name) - DISTRO_ORDER(b.name) || a.name.localeCompare(b.name);
 
 /** sha256 of a file, streamed; cached per path, size and mtime (a dev server hashes again after a rebuild). */
 const hashes = new Map<string, { key: string; sum: Promise<string> }>();

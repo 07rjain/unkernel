@@ -1,0 +1,12 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (C) 2026 Pooya Parsa <pooya@pi0.io>
+
+Explanation: unkernel: PID 1 is /usr/local/sbin/kw-init (sysv-rc).
+Package: systemd-sysv
+Pin: release *
+Pin-Priority: -1
+
+Explanation: t3os removes snapd and blocks any package from bringing it back.
+Package: snapd
+Pin: release a=*
+Pin-Priority: -10

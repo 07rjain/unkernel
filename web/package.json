@@ -8,6 +8,7 @@
     "dev": "vite",
     "build": "vite build",
     "start": "node .output/server/index.mjs",
+    "start:wisp": "node server/serve.mjs",
     "typecheck": "tsc -p ."
   },
   "devDependencies": {

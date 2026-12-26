@@ -232,15 +232,19 @@ export interface DistroEntry {
 /** The images offered, debian first. */
 export const DISTROS_OFFERED: readonly DistroEntry[] = DISTROS;
 /** The ?distro= default. */
-export const DEFAULT_DISTRO = DISTROS_OFFERED.find((d) => d.name === "debian")?.name ?? DISTROS_OFFERED[0]?.name ?? "none";
+export const DEFAULT_DISTRO = DISTROS_OFFERED.find((d) => d.name === "t3os")?.name
+	?? DISTROS_OFFERED.find((d) => d.name === "debian")?.name
+	?? DISTROS_OFFERED[0]?.name
+	?? "none";
 
 /**
  * Plain-HTTP hosts the guest's network answers with fetch() (net.ts), each
  * from a CORS-enabled mirror with the same paths under the base: Debian's
- * apt sources. ?routes=0 turns them off.
+ * and Ubuntu/T3OS's apt sources. ?routes=0 turns them off.
  */
 export const DEFAULT_ROUTES: Readonly<Record<string, string>> = Object.freeze({
 	"deb.debian.org": "https://mirror.unkernel.dev/deb",
+	"ports.ubuntu.com": "https://mirror.unkernel.dev/ports",
 	// The mirror's other paths, under its own name: /github/OWNER/REPO/releases/download/TAG/ASSET
 	// (llama.cpp's and Ollama's) and /ollama/v2/library/NAME/{manifests/TAG,blobs/sha256:HEX}
 	// (Ollama's registry), which the llama.cpp and Ollama apps' scripts ask first (apps/agents), and
@@ -523,7 +527,7 @@ export function tailscaleBlocker(server: string, key: string, pageProtocol: stri
 }
 
 /** The distros whose Mesa has the virgl driver (Alpine's has none). */
-export const GL_DISTROS: readonly string[] = ["debian"];
+export const GL_DISTROS: readonly string[] = ["debian", "t3os"];
 
 /** The GL option's default: on where the display is (?display=0: off). */
 export function glDefault(display: boolean): boolean {
@@ -542,8 +546,8 @@ export function glBlocker(): string | null {
 	return null;
 }
 
-/** The distros the page offers guest Vulkan on (Debian's loader and vulkan-tools; Alpine is untested). */
-export const VK_DISTROS: readonly string[] = ["debian"];
+/** The distros the page offers guest Vulkan on (Debian/T3OS's loader and vulkan-tools; Alpine is untested). */
+export const VK_DISTROS: readonly string[] = ["debian", "t3os"];
 
 /**
  * Why this page cannot offer guest Vulkan, or null: no translator in the
@@ -749,7 +753,13 @@ export function readConfig(search: string = location.search, saved: Record<strin
 		cmdlineGiven: !!append || !!root,
 		net: wispParam !== "0",
 		wisp: wisp?.length ? wisp : null,
-		routes: url.get("routes") === "0" ? null : { ...DEFAULT_ROUTES },
+		// mirror.unkernel.dev rejects third-party origins with 403, so self-hosted
+		// builds (KW_WISP set) route plain HTTP through their own Wisp server
+		// unless ?routes=1 explicitly enables the upstream mirror routes.
+		routes: url.get("routes") === "0" ? null
+			: url.get("routes") === "1" ? { ...DEFAULT_ROUTES }
+			: typeof __KW_WISP__ !== "undefined" && __KW_WISP__.length ? null
+			: { ...DEFAULT_ROUTES },
 		tailscaleParam,
 		// Not started at all while the URL's settings wait for the user (not even on the saved ones).
 		tailscale: tailscaleParam && !tailscaleWhy && !tailscaleAsk ? {
@@ -807,7 +817,7 @@ export function readConfig(search: string = location.search, saved: Record<strin
 		vkWhy,
 		shm: url.get("shm") !== "0",
 		wlGpu: url.get("wlgpu") !== "0",
-		va: url.get("va") !== "0" && distro?.name === "debian" && typeof (globalThis as { VideoDecoder?: unknown }).VideoDecoder === "function" ? (url.get("va") === "cpu" ? { upload: "cpu" } : true) : false,
+		va: url.get("va") !== "0" && (distro?.name === "debian" || distro?.name === "t3os") && typeof (globalThis as { VideoDecoder?: unknown }).VideoDecoder === "function" ? (url.get("va") === "cpu" ? { upload: "cpu" } : true) : false,
 		mobile,
 		coarse,
 		mobileUA,

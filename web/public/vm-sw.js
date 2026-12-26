@@ -45,7 +45,7 @@ const HEAD_MS = 60000;
 const COEP = "require-corp";
 /** Not passed on from the guest: hop-by-hop, and what the browser computes itself. */
 const DROP = new Set(["connection", "keep-alive", "transfer-encoding", "upgrade", "proxy-connection", "set-cookie", "set-cookie2",
-	"cross-origin-embedder-policy", "cross-origin-resource-policy", "cross-origin-opener-policy"]);
+	"cross-origin-embedder-policy", "cross-origin-resource-policy", "cross-origin-opener-policy", "x-frame-options"]);
 const NULL_BODY = new Set([101, 103, 204, 205, 304]);
 /** The WebSocket shim (public/vm-ws.js): always from the network, never relayed. */
 const SHIM = "/vm-ws.js";
@@ -72,6 +72,9 @@ self.addEventListener("activate", (event) => {
 	})());
 });
 
+/** Remember which (vmId, port) a preview client belongs to even after an SPA calls history.replaceState("/..."). */
+const clientPreview = new Map();
+
 self.addEventListener("fetch", (event) => {
 	const url = new URL(event.request.url);
 	if (url.origin !== location.origin) return; // cross-origin: the network, as usual
@@ -84,7 +87,10 @@ self.addEventListener("fetch", (event) => {
 	}
 	// /vm/<id>/<port> without the slash: relative URLs in the page need it.
 	if (m[3] === undefined) event.respondWith(Response.redirect(new URL(`${url.pathname}/${url.search}`, url).href, 308));
-	else event.respondWith(relay(event, m[1], Number(m[2]), m[3] + url.search));
+	else {
+		if (event.resultingClientId) clientPreview.set(event.resultingClientId, { vmId: m[1], port: Number(m[2]) });
+		event.respondWith(relay(event, m[1], Number(m[2]), m[3] + url.search));
+	}
 });
 
 // {t: "kw-check", entry} with a MessagePort: the update check of builds that
@@ -101,8 +107,13 @@ self.addEventListener("message", (event) => {
 async function fromPreview(event, url) {
 	const client = await self.clients.get(event.clientId);
 	const m = client && PREVIEW_RE.exec(new URL(client.url).pathname);
-	if (!m || m[3] === undefined) return fetch(event.request);
-	return relay(event, m[1], Number(m[2]), url.pathname + url.search);
+	if (m && m[3] !== undefined) {
+		clientPreview.set(event.clientId, { vmId: m[1], port: Number(m[2]) });
+		return relay(event, m[1], Number(m[2]), url.pathname + url.search);
+	}
+	const saved = clientPreview.get(event.clientId);
+	if (saved) return relay(event, saved.vmId, saved.port, url.pathname + url.search);
+	return fetch(event.request);
 }
 
 function text(status, msg) {
@@ -185,7 +196,12 @@ async function relay(event, vmId, port, path) {
 			for (const [k, v] of d.headers) {
 				const n = k.toLowerCase();
 				if (DROP.has(n)) continue;
-				try { headers.append(k, n === "location" ? relocate(v, prefix, port) : v); } catch { /* a value the browser refuses */ }
+				let val = n === "location" ? relocate(v, prefix, port) : v;
+				if (n === "content-security-policy") {
+					val = val.split(";").map((s) => s.trim()).filter((s) => s && !/^frame-ancestors\b/i.test(s)).join("; ");
+					if (!val) continue;
+				}
+				try { headers.append(k, val); } catch { /* a value the browser refuses */ }
 			}
 			headers.set("cross-origin-embedder-policy", COEP);
 			headers.set("cross-origin-resource-policy", "same-origin");

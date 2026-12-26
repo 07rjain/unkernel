@@ -1,0 +1,25 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (C) 2026 Pooya Parsa <pooya@pi0.io>
+# First-use shim for OpenAI Codex CLI (native linux-arm64): installs Codex
+# into ~/.local/bin/codex on first call using OpenAI's official installer,
+# then execs it. Anything ahead of /usr/local/bin on PATH (~/.local/bin)
+# wins once installed.
+
+set -eu
+bin="$HOME/.local/bin"
+real="$bin/codex"
+if [ -x "$real" ]; then
+	exec "$real" "$@"
+fi
+if ! awk '$2 == "00000000" { f = 1 } END { exit !f }' /proc/net/route 2>/dev/null; then
+	echo "codex: not installed yet, and installing it needs a network" >&2
+	exit 127
+fi
+echo "codex: installing OpenAI Codex CLI (linux-arm64) into ~/.local/bin ..." >&2
+curl -fsSL https://chatgpt.com/codex/install.sh | CODEX_NON_INTERACTIVE=1 sh >&2
+if [ ! -x "$real" ]; then
+	echo "codex: installation did not produce $real" >&2
+	exit 127
+fi
+exec "$real" "$@"

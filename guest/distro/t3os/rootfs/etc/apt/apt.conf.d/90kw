@@ -1,0 +1,13 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (C) 2026 Pooya Parsa <pooya@pi0.io>
+// apt settings for T3OS on unkernel: no recommends, no pdiffs, no pty, keep
+// srcpkgcache.bin on disk while building pkgcache in memory, keep downloaded
+// archives clean, and skip translations to keep lists compact and fast.
+
+// unkernel
+APT::Install-Recommends "false";
+Acquire::PDiffs "false";
+Acquire::Languages "none";
+Dpkg::Use-Pty "false";
+Dir::Cache::pkgcache "";
+DPkg::Post-Invoke { "rm -f /var/cache/apt/archives/*.deb /var/cache/apt/archives/partial/*.deb || true"; };

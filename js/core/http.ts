@@ -27,6 +27,13 @@ export type GuestConnect = (port: number, opts: { signal?: AbortSignal }) => Pro
 /** The largest status line plus header block accepted, interim responses included. */
 export const HTTP_MAX_HEADER_BYTES = 64 * 1024;
 
+const SET_COOKIES = Symbol("kw.setCookies");
+/** Set-Cookie headers received by fetchOver() (browsers strip set-cookie on synthetic Response.headers). */
+export function responseSetCookies(res: Response): string[] {
+	return (res as Response & { [SET_COOKIES]?: string[] })[SET_COOKIES]
+		?? (typeof res.headers.getSetCookie === "function" ? res.headers.getSetCookie() : []);
+}
+
 const MAX_CHUNK_LINE = 4096;
 const NO_BODY_STATUS = new Set([204, 205, 304]);
 /** Request headers fetchOver sets itself, or that would break its framing. */
@@ -205,12 +212,19 @@ export async function fetchOver(connect: GuestConnect, input: string | URL | Req
 		else bodyBytes = new Uint8Array(await req.arrayBuffer());
 	}
 
-	let head = `${method} ${url.pathname}${url.search} HTTP/1.1\r\nHost: ${req.headers.get("host") ?? url.host}\r\n`;
-	for (const [name, value] of req.headers) {
+	// Browsers strip forbidden request headers (Cookie, Origin, Host) on Request.headers;
+	// keep caller-supplied headers from init.headers on an unguarded Headers instance.
+	const reqHeaders = new Headers(req.headers);
+	if (init?.headers) {
+		for (const [name, value] of new Headers(init.headers)) reqHeaders.set(name, value);
+	}
+
+	let head = `${method} ${url.pathname}${url.search} HTTP/1.1\r\nHost: ${reqHeaders.get("host") ?? url.host}\r\n`;
+	for (const [name, value] of reqHeaders) {
 		if (name === "host" || SKIP_REQUEST.has(name)) continue;
 		head += `${name}: ${value}\r\n`;
 	}
-	if (!req.headers.has("accept-encoding")) head += "Accept-Encoding: identity\r\n";
+	if (!reqHeaders.has("accept-encoding")) head += "Accept-Encoding: identity\r\n";
 	if (bodyStream) head += "Transfer-Encoding: chunked\r\n";
 	else if (bodyBytes) head += `Content-Length: ${bodyBytes.length}\r\n`;
 	else if (method === "POST" || method === "PUT" || method === "PATCH") head += "Content-Length: 0\r\n";
@@ -329,9 +343,15 @@ export async function fetchOver(connect: GuestConnect, input: string | URL | Req
 		throw e;
 	}
 
+	const setCookies = res.headers.filter(([n]) => n === "set-cookie").map(([, v]) => v);
+	const attachCookies = (r: Response): Response => {
+		if (setCookies.length) (r as Response & { [SET_COOKIES]?: string[] })[SET_COOKIES] = setCookies;
+		return r;
+	};
+
 	if (body.kind === "none") {
 		finish();
-		return new Response(null, { status: res.status, statusText: res.statusText, headers });
+		return attachCookies(new Response(null, { status: res.status, statusText: res.statusText, headers }));
 	}
 
 	let left = body.kind === "length" ? body.length : 0;
@@ -412,5 +432,5 @@ export async function fetchOver(connect: GuestConnect, input: string | URL | Req
 		},
 	}, { highWaterMark: 0 });
 
-	return new Response(stream, { status: res.status, statusText: res.statusText, headers });
+	return attachCookies(new Response(stream, { status: res.status, statusText: res.statusText, headers }));
 }

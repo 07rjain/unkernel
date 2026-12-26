@@ -92,7 +92,7 @@ import { termWindow } from "./termtabs.ts";
 import { startTransfer } from "./transfers.ts";
 import { wm } from "./wm.ts";
 
-const DISTROS: Distro[] = ["alpine", "debian"];
+const DISTROS: Distro[] = ["alpine", "debian", "t3os"];
 const isDistro = (s: string): s is Distro => (DISTROS as string[]).includes(s);
 
 /** What had the keyboard focus when the launcher opened (null: nothing, the page's body). */
@@ -125,18 +125,21 @@ export function setLauncher(open: boolean): void {
 }
 export const toggleLauncher = (): void => setLauncher(!ui$().get().launcher);
 
-/** The distros a terminal app runs on, or null for any. */
+/** The distros a terminal app runs on, or null for any. Debian-targeted apps also run on T3OS (Ubuntu 26.04). */
 export function appDistros(d: TerminalApp): Distro[] | null {
-	return d.packages ? DISTROS.filter((x) => d.packages![x]) : null;
+	if (!d.packages) return null;
+	return DISTROS.filter((x) => d.packages![x] !== undefined || (x === "t3os" && d.packages!.debian !== undefined));
 }
 
 /** The packages a terminal app installs on this boot's distro. */
 export function appPackages(d: TerminalApp): string[] {
 	const g = KW.config.guest;
-	return isDistro(g) ? d.packages?.[g] ?? [] : [];
+	if (!isDistro(g)) return [];
+	if (g === "t3os") return d.packages?.t3os ?? d.packages?.debian ?? [];
+	return d.packages?.[g] ?? [];
 }
 
-const DISTRO_NAMES: Record<Distro, string> = { alpine: "Alpine", debian: "Debian" };
+const DISTRO_NAMES: Record<Distro, string> = { alpine: "Alpine", debian: "Debian", t3os: "T3OS" };
 
 /** Why the app cannot run on this page, or null. */
 export function unavailable(d: AppDef): string | null {
@@ -545,7 +548,7 @@ s=$?
 printf '\\033[90m[run.sh ended (status %s); ./run.sh runs it again]\\033[0m\\n' "$s"
 exec "\${SHELL:-/bin/sh}" -l`;
 
-/** Resolves once http://localhost:port answers at all (any status), or rejects after timeout ms. */
+/** Resolves once http://localhost:port answers (retrying on 503 starting responses), or rejects after timeout ms. */
 export async function waitPort(vm: KernelHandle, port: number, timeout: number, signal?: AbortSignal) {
 	const end = performance.now() + timeout;
 	for (;;) {
@@ -553,11 +556,12 @@ export async function waitPort(vm: KernelHandle, port: number, timeout: number, 
 		try {
 			const r = await vm.fetch(`http://localhost:${port}/`, { method: "HEAD", signal: AbortSignal.timeout(5000) });
 			await r.body?.cancel();
-			return;
+			if (r.status !== 503) return;
 		} catch {
-			if (performance.now() > end) throw new Error(`nothing answered on port ${port} within ${timeout / 1000} s`);
-			await new Promise((r) => setTimeout(r, 1000));
+			// Still starting or refused.
 		}
+		if (performance.now() > end) throw new Error(`nothing answered on port ${port} within ${timeout / 1000} s`);
+		await new Promise((r) => setTimeout(r, 1000));
 	}
 }
 

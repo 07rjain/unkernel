@@ -23,7 +23,23 @@ Things to try
                     Installed into ~/.local/bin the first time you run
                     one (claude and opencode are 250-360 MB, so they
                     need the data disk or plenty of memory).
+@if t3os
+  t3 serve --port 3773 --host 127.0.0.1 --no-browser
+                    Start T3 Code in the guest and open it in the
+                    browser preview (or launch T3 Code from the Dock/AI
+                    folder).
+  t3os info / t3os doctor / t3os guide
+                    Inspect this T3OS box, run diagnostics, or read the
+                    offline T3OS guide.
+  codex             Install and run OpenAI Codex CLI (linux-arm64) on
+                    first use.
+@end
 @if debian
+  docker run --rm -it alpine
+                    Docker is installed and started the first time you
+                    run docker. Containers use the guest's network.
+@end
+@if t3os
   docker run --rm -it alpine
                     Docker is installed and started the first time you
                     run docker. Containers use the guest's network.
@@ -35,6 +51,11 @@ Things to try
                     the browser's WebGL2. Any key stops it. X with
                     glamor: Xorg :0 -config kw-kms.conf
 @end
+@if t3os
+  kmscube           A spinning cube drawn by your GPU: on the web page
+                    the guest has /dev/dri, and Mesa renders through
+                    the browser's WebGL2. Any key stops it.
+@end
   python3 -m http.server 8000
                     A guest web server (on the web page it opens in the
                     preview, Ctrl-A p).
@@ -45,6 +66,11 @@ x86_64, riscv64, i386 and arm binaries also run, through qemu-user
 uname report x86_64, for installers that pick their download by it.
 @end
 @if debian
+
+x86_64 and i386 binaries also run, through box64 (installed the first
+time one starts, which takes about a minute).
+@end
+@if t3os
 
 x86_64 and i386 binaries also run, through box64 (installed the first
 time one starts, which takes about a minute).
@@ -74,6 +100,11 @@ On the web page
   Ctrl-Shift-O      The app launcher (Cmd-K on a Mac, or the first
                     tile of the Dock).
 @if debian
+  foot              Wayland apps started in a terminal show as windows
+                    on the page. Ctrl-A w switches between them and the
+                    other windows.
+@end
+@if t3os
   foot              Wayland apps started in a terminal show as windows
                     on the page. Ctrl-A w switches between them and the
                     other windows.
